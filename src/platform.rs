@@ -877,9 +877,16 @@ mod tests {
         let p3 = Platform::parse(&dtb, 3).unwrap();
         let Intc::Aia { hart_index, imsic_file, .. } = p3.intc else { panic!() };
         assert_eq!((hart_index, imsic_file), (3, 0xe040_0000 + 3 * 0x4_0000));
-        assert_eq!(Platform::parse(&dtb, 40).unwrap_err(), PlatformError::BootHartNotFound);
-        // The free RAM is all of it: the K3's reservations sit below RAM, in SRAM and the real-time cores' memory.
-        assert_eq!(p.largest_free(2 << 20), Some(Region { base: 0x1_0200_0000, size: 0x1_fe00_0000 }));
+        // Sixteen harts, 0 to 15.
+        assert!(Platform::parse(&dtb, 15).is_ok());
+        assert_eq!(Platform::parse(&dtb, 16).unwrap_err(), PlatformError::BootHartNotFound);
+        // What the firmware adds to the vendor tree's reservations: its framebuffer at the top of RAM, and (through the
+        // memory-reservation block) the initrd it loaded for Linux.
+        assert!(p.reserved().contains(&Region { base: 0x2_fe00_0000, size: 0x200_0000 }));
+        assert!(p.reserved().contains(&Region { base: 0x2_f974_f000, size: 0x262_7356 }));
+        // So the free RAM stops at the initrd, trimmed down to a megapage. Everything else reserved sits outside RAM: in
+        // SRAM, the real-time cores' memory, or the address space of larger boards' RAM.
+        assert_eq!(p.largest_free(2 << 20), Some(Region { base: 0x1_0200_0000, size: 0x2_f960_0000 - 0x1_0200_0000 }));
     }
 
     #[test]
