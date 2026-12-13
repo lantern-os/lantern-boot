@@ -342,6 +342,15 @@ impl<'a> Node<'a> {
         read_reg(value, self.parent_cells.0, self.parent_cells.1, index)
     }
 
+    /// The `reg` entry `reg-names` calls `name`, if both list it.
+    pub fn reg_named(&self, name: &[u8]) -> Result<Option<(u64, u64)>, FdtError> {
+        let Some(names) = self.prop(b"reg-names")? else { return Ok(None) };
+        match names.split(|&b| b == 0).position(|n| n == name) {
+            Some(index) => self.reg(index),
+            None => Ok(None),
+        }
+    }
+
     /// Calls `f` with each of this node's direct children.
     pub fn children(&self, mut f: impl FnMut(&Node<'a>)) -> Result<(), FdtError> {
         let mut started = false;

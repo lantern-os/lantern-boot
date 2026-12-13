@@ -25,6 +25,9 @@
 #![cfg_attr(not(test), no_main)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+// Only `launch::find_nvme` drives it, which this image doesn't call; its host tests run here.
+#[allow(dead_code)]
+mod designware;
 mod elf;
 mod fdt;
 mod platform;

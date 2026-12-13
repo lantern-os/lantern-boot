@@ -34,6 +34,9 @@ mod pmm;
 #[path = "../uart.rs"]
 mod uart;
 #[cfg(target_arch = "riscv64")]
+#[path = "../designware.rs"]
+mod designware;
+#[cfg(target_arch = "riscv64")]
 #[path = "../launch.rs"]
 mod launch;
 #[cfg(target_arch = "riscv64")]

@@ -85,11 +85,25 @@ pub struct Window {
 /// The most INTx routes recorded: QEMU's map has 4 devices by 4 pins.
 pub const MAX_INTX: usize = 32;
 
-/// A PCIe host with an ECAM configuration space (`pci-host-ecam-generic`, QEMU `virt`'s) (RFC-0039 §4).
+/// The most PCIe hosts recorded: the K3 has five, four enabled.
+pub const MAX_PCI: usize = 6;
+
+/// How a PCIe host reaches configuration space (RFC-0039 §4).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PciConfig {
+    /// `pci-host-ecam-generic`, QEMU `virt`'s: bus `b`, device `d`, function `f` at
+    /// `base + (b << 20 | d << 15 | f << 12)`.
+    Ecam(Region),
+    /// A DesignWare root complex with SpacemiT's glue (`spacemit,k1-pcie`), the K3's: its root port's own registers
+    /// (`dbi`), its outbound address-translation unit (`atu`), the window that unit sends configuration requests
+    /// through (`config`), and the glue's link status (`link`). See [`crate::designware`].
+    DesignWare { dbi: Region, atu: Region, config: Region, link: Region },
+}
+
+/// A PCIe host (RFC-0039 §4).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct PciHost {
-    /// Configuration space: bus `b`, device `d`, function `f` at `ecam.base + (b << 20 | d << 15 | f << 12)`.
-    pub ecam: Region,
+    pub config: PciConfig,
     pub bus_first: u32,
     pub bus_last: u32,
     /// Its 32-bit non-prefetchable memory window, for BARs the firmware didn't assign.
@@ -158,7 +172,8 @@ pub struct Platform {
     reserved_n: usize,
     virtio: [Device; MAX_VIRTIO],
     virtio_n: usize,
-    pub pci: Option<PciHost>,
+    pci: [Option<PciHost>; MAX_PCI],
+    pci_n: usize,
 }
 
 /// The compatible strings of UARTs this console drives: all 16550 register layouts.
@@ -263,11 +278,12 @@ impl Platform {
             reserved_n: 0,
             virtio: [Device::default(); MAX_VIRTIO],
             virtio_n: 0,
-            pci: None,
+            pci: [None; MAX_PCI],
+            pci_n: 0,
         };
         platform.memory(&fdt)?;
         platform.devices(&fdt, intc_phandle)?;
-        platform.pci = Self::pci_host(&fdt, intc_phandle)?;
+        platform.pci_hosts(&fdt, intc_phandle)?;
         Ok(platform)
     }
 
@@ -470,18 +486,45 @@ impl Platform {
         push(&mut self.reserved, &mut self.reserved_n, r)
     }
 
-    /// The first enabled `pci-host-ecam-generic` node, if any.
-    fn pci_host(fdt: &Fdt, intc: u32) -> Result<Option<PciHost>, PlatformError> {
-        let mut found = None;
+    /// Every enabled PCIe host this boot drives, in the tree's order: `pci-host-ecam-generic` and `spacemit,k1-pcie`.
+    fn pci_hosts(&mut self, fdt: &Fdt, intc: u32) -> Result<(), PlatformError> {
+        let mut nodes = [None; MAX_PCI];
+        let mut n = 0;
+        let mut too_many = false;
         fdt.walk(|node| {
-            if node.is_compatible(b"pci-host-ecam-generic").unwrap_or(false) && node.is_enabled().unwrap_or(false) {
-                found = Some(*node);
-                return true;
+            let ecam = node.is_compatible(b"pci-host-ecam-generic").unwrap_or(false);
+            let designware = node.is_compatible(b"spacemit,k1-pcie").unwrap_or(false);
+            if (ecam || designware) && node.is_enabled().unwrap_or(false) {
+                too_many = push(&mut nodes, &mut n, Some(*node)).is_err();
             }
-            false
+            too_many
         })?;
-        let Some(node) = found else { return Ok(None) };
-        let (base, size) = node.reg(0)?.ok_or(FdtError::Truncated)?;
+        if too_many {
+            return Err(PlatformError::TooMany);
+        }
+        for node in nodes.iter().flatten() {
+            let host = Self::pci_host(fdt, node, intc)?;
+            push(&mut self.pci, &mut self.pci_n, Some(host))?;
+        }
+        Ok(())
+    }
+
+    /// The PCIe hosts, in the tree's order.
+    pub fn pci(&self) -> impl Iterator<Item = &PciHost> {
+        self.pci[..self.pci_n].iter().flatten()
+    }
+
+    fn pci_host(fdt: &Fdt, node: &Node, intc: u32) -> Result<PciHost, PlatformError> {
+        let config = if node.is_compatible(b"spacemit,k1-pcie")? {
+            let named = |name: &[u8]| -> Result<Region, PlatformError> {
+                let (base, size) = node.reg_named(name)?.ok_or(FdtError::Truncated)?;
+                Ok(Region { base, size })
+            };
+            PciConfig::DesignWare { dbi: named(b"dbi")?, atu: named(b"atu")?, config: named(b"config")?, link: named(b"link")? }
+        } else {
+            let (base, size) = node.reg(0)?.ok_or(FdtError::Truncated)?;
+            PciConfig::Ecam(Region { base, size })
+        };
         let (bus_first, bus_last) = match node.prop(b"bus-range")? {
             Some(v) if v.len() == 8 => {
                 (u32::from_be_bytes(v[..4].try_into().unwrap()), u32::from_be_bytes(v[4..].try_into().unwrap()))
@@ -523,7 +566,7 @@ impl Platform {
         }
         // `interrupt-map`: a 3-cell address and a pin, the parent's phandle, its address cells and its interrupt cells.
         let mut host = PciHost {
-            ecam: Region { base, size },
+            config,
             bus_first,
             bus_last,
             mem32,
@@ -550,7 +593,7 @@ impl Platform {
                 i += 5 + parent_address + parent_interrupt;
             }
         }
-        Ok(Some(host))
+        Ok(host)
     }
 
     /// `target`'s first interrupt, if its `interrupt-parent` (its own, or inherited) is `intc`.
@@ -819,8 +862,10 @@ mod tests {
         assert_eq!(p.uart, Uart { base: 0x1000_0000, size: 0x100, reg_shift: 0, io_width: 1, irq: 10, xscale: false });
         assert_eq!(p.intc, Intc::Plic { base: 0x0c00_0000, size: 0x60_0000, context: 1, lines: 96 });
         assert_eq!(p.ram(), &[Region { base: 0x8000_0000, size: 256 << 20 }]);
-        let pci = p.pci.unwrap();
-        assert_eq!((pci.ecam, pci.bus_first, pci.bus_last), (Region { base: 0x3000_0000, size: 0x1000_0000 }, 0, 255));
+        assert_eq!(p.pci().count(), 1);
+        let pci = p.pci().next().unwrap();
+        let ecam = PciConfig::Ecam(Region { base: 0x3000_0000, size: 0x1000_0000 });
+        assert_eq!((pci.config, pci.bus_first, pci.bus_last), (ecam, 0, 255));
         assert_eq!(pci.mem32, Some(Window { cpu: 0x4000_0000, pci: 0x4000_0000, size: 0x4000_0000 }));
         assert_eq!(pci.mem64, Some(Window { cpu: 0x4_0000_0000, pci: 0x4_0000_0000, size: 0x4_0000_0000 }));
         // QEMU's swizzle: device 0's INTA# is line 32, device 1's is 33, device 1's INTB# is 34.
@@ -853,7 +898,7 @@ mod tests {
         );
         assert_eq!(p.virtio().len(), 8, "virtio goes to the supervisor APLIC");
         // The APLIC's specifiers are two cells: the map is read at its own cell counts.
-        let pci = p.pci.unwrap();
+        let pci = p.pci().next().unwrap();
         assert_eq!((pci.intx_line(0, 0, 0, 1), pci.intx_line(0, 3, 0, 4)), (Some(0x20), Some(0x22)));
         assert_eq!(p.virtio()[0].irq, 1);
     }
@@ -872,7 +917,24 @@ mod tests {
         assert_eq!(p.ram(), &[Region { base: 0x1_0200_0000, size: 0x1_fe00_0000 }]);
         assert!(!p.reserved().is_empty());
         assert!(p.virtio().is_empty());
-        assert!(p.pci.is_none(), "the K3's PCIe hosts are DesignWare ones, not ECAM-generic");
+        // Four enabled DesignWare hosts; port A, the M.2 slot's, first.
+        assert_eq!(p.pci().count(), 4);
+        let a = p.pci().next().unwrap();
+        let region = |base, size| Region { base, size };
+        assert_eq!(
+            a.config,
+            PciConfig::DesignWare {
+                dbi: region(0x8000_0000, 0x1000),
+                atu: region(0x8030_0000, 0x3f20),
+                config: region(0x11_0000_0000, 0x1_0000),
+                link: region(0x8290_0000, 0x1000),
+            }
+        );
+        assert_eq!((a.bus_first, a.bus_last), (0, 255));
+        assert_eq!(a.mem32, Some(Window { cpu: 0x11_0011_0000, pci: 0x11_0000, size: 0x7fef_0000 }));
+        // Its 64-bit window is prefetchable, which no NVMe register BAR is; and it routes no INTx through a map.
+        assert_eq!(a.mem64, None);
+        assert_eq!(a.intx_line(1, 0, 0, 1), None);
         // Any hart can boot: hart 3's file is three 256 KiB strides on (6 guest-index bits).
         let p3 = Platform::parse(&dtb, 3).unwrap();
         let Intc::Aia { hart_index, imsic_file, .. } = p3.intc else { panic!() };
