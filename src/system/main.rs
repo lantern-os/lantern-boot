@@ -4,6 +4,9 @@
 #![cfg_attr(not(test), no_main)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
+#[cfg(target_arch = "riscv64")]
+#[path = "../designware.rs"]
+mod designware;
 #[path = "../elf.rs"]
 mod elf;
 

@@ -738,29 +738,48 @@ pub fn find_virtio(device_id: u32) -> Option<(usize, u16)> {
     })
 }
 
-/// [RFC-0039](../../lantern-rfcs/rfcs/0039-bring-up-on-the-k3-pico-itx.md) §4: an NVMe controller on the PCIe host's root
-/// bus, its registers ready: BAR0, its 64-bit memory BAR, at an address in the host's memory window (the firmware's, if
-/// it assigned one, otherwise the window's start), and memory decoding and bus mastering on. Its registers' physical
-/// address and size, and its INTx line, if the host routes one to the interrupt controller.
+/// [RFC-0039](../../lantern-rfcs/rfcs/0039-bring-up-on-the-k3-pico-itx.md) §4: the first NVMe controller on a PCIe
+/// host's first bus, hosts in the tree's order, its registers ready: BAR0, its 64-bit memory BAR, at an address in the
+/// host's memory window (the firmware's, if it assigned one, otherwise the window's start), and memory decoding and bus
+/// mastering on. Its registers' physical address and size, and its INTx line, if the host routes one to the interrupt
+/// controller.
 ///
-/// Boot writes only this function's BAR0 and command register; the driver does everything else. QEMU `virt`'s ECAM
-/// host; a DesignWare host (the K3's) needs its own set-up first.
+/// Boot writes only this function's BAR0 and command register, and on a DesignWare host (the K3's) the root port's bus
+/// numbers, command register and memory window, and two address-translation regions; the driver does everything else.
 #[allow(dead_code)]
 pub fn find_nvme() -> Option<(usize, usize, Option<u16>)> {
-    let pci = crate::platform::get().pci?;
-    const CLASS_NVME: u32 = 0x01_08_02;
+    crate::platform::get().pci().find_map(|pci| match pci.config {
+        crate::platform::PciConfig::Ecam(ecam) => ecam_nvme(pci, ecam),
+        crate::platform::PciConfig::DesignWare { dbi, atu, config, link } => {
+            designware_nvme(pci, dbi.base as usize, atu.base as usize, config, link.base as usize)
+        }
+    })
+}
+
+const CLASS_NVME: u32 = 0x01_08_02;
+
+/// A function's ID, class code and header-type register, from its configuration registers at `config`.
+///
+/// # Safety
+/// `config` must be a present function's configuration space, reachable in boot's S-mode before any program runs.
+/// Reading these registers has no side effect.
+unsafe fn identify(config: usize) -> (u32, u32, u32) {
+    let reg = |offset: usize| (config + offset) as *const u32;
+    // SAFETY: forwarded from this function's own contract.
+    unsafe { (core::ptr::read_volatile(reg(0)), core::ptr::read_volatile(reg(8)) >> 8, core::ptr::read_volatile(reg(0xc))) }
+}
+
+/// QEMU `virt`'s ECAM host: every device and function on its first bus.
+fn ecam_nvme(pci: &crate::platform::PciHost, ecam: crate::platform::Region) -> Option<(usize, usize, Option<u16>)> {
     for device in 0..32u32 {
         for function in 0..8u32 {
-            let config = pci.ecam.base as usize + ((pci.bus_first << 20 | device << 15 | function << 12) as usize);
-            if config + 0x1000 > (pci.ecam.base + pci.ecam.size) as usize {
+            let config = ecam.base as usize + ((pci.bus_first << 20 | device << 15 | function << 12) as usize);
+            if config + 0x1000 > (ecam.base + ecam.size) as usize {
                 return None;
             }
-            let reg = |offset: usize| (config + offset) as *mut u32;
-            // SAFETY: the host's ECAM space from the device tree, identity-reachable in boot's S-mode before any program
-            // runs; reading a function's ID and class has no side effect.
-            let (id, class, header) = unsafe {
-                (core::ptr::read_volatile(reg(0)), core::ptr::read_volatile(reg(8)) >> 8, core::ptr::read_volatile(reg(0xc)))
-            };
+            // SAFETY: the host's ECAM space from the device tree, identity-reachable in boot's S-mode; an absent
+            // function reads as all ones.
+            let (id, class, header) = unsafe { identify(config) };
             if id & 0xffff == 0xffff {
                 if function == 0 {
                     break;
@@ -768,7 +787,8 @@ pub fn find_nvme() -> Option<(usize, usize, Option<u16>)> {
                 continue;
             }
             if class == CLASS_NVME {
-                return nvme_bar(&pci, reg, device, function);
+                let reg = |offset: usize| (config + offset) as *mut u32;
+                return nvme_bar(pci, reg, pci.bus_first, device, function).map(|(cpu, _, size, line)| (cpu, size, line));
             }
             // Not multi-function: no functions past 0.
             if function == 0 && header & (1 << 23) == 0 {
@@ -779,18 +799,74 @@ pub fn find_nvme() -> Option<(usize, usize, Option<u16>)> {
     None
 }
 
-/// Sizes and, if need be, assigns `reg`'s function's BAR0, then turns on memory decoding and bus mastering.
+/// A DesignWare host, the K3's, whose link the firmware brought up: the one device below its root port. Configuration
+/// requests go out through translation region 1, pointed at each function in turn; the NVMe controller's registers,
+/// once its BAR is placed, through region 0. See [`crate::designware`].
+fn designware_nvme(
+    pci: &crate::platform::PciHost,
+    dbi: usize,
+    atu: usize,
+    config: crate::platform::Region,
+    link: usize,
+) -> Option<(usize, usize, Option<u16>)> {
+    use crate::designware::{self, REGION_CFG, REGION_MEM, TYPE_CFG0, TYPE_MEM};
+    // SAFETY: the host's `link`, `dbi` and `atu` blocks and its configuration window, from the device tree,
+    // identity-reachable in boot's S-mode before any program runs. Functions are read only once the link is up, and only
+    // those the header type says are there.
+    unsafe {
+        // Firmware brings a link up only if it used the host itself: U-Boot does on `nvme scan` or `pci enum`.
+        if !designware::link_up(link) {
+            crate::println!("boot: PCIe host {dbi:#x}: link down (the firmware didn't bring it up), no disk there");
+            return None;
+        }
+        designware::root_port(dbi, pci.bus_first);
+        let bus = pci.bus_first + 1;
+        let window = config.base as usize;
+        for function in 0..8u32 {
+            if !designware::outbound(atu, REGION_CFG, TYPE_CFG0, config.base, designware::cfg_target(bus, function), 0x1000)
+            {
+                return None;
+            }
+            let (id, class, header) = identify(window);
+            if id & 0xffff == 0xffff {
+                if function == 0 {
+                    crate::println!("boot: PCIe host {dbi:#x}: link up, but no device below it");
+                    return None;
+                }
+                continue;
+            }
+            if class == CLASS_NVME {
+                let reg = |offset: usize| (window + offset) as *mut u32;
+                let (cpu, bus_address, size, line) = nvme_bar(pci, reg, bus, 0, function)?;
+                let mapped = designware::memory_window(dbi, bus_address, size as u64)
+                    && designware::outbound(atu, REGION_MEM, TYPE_MEM, cpu as u64, bus_address, size as u64);
+                if !mapped {
+                    crate::println!("boot: PCIe host {dbi:#x}: NVMe registers at bus {bus_address:#x} can't be mapped");
+                }
+                return mapped.then_some((cpu, size, line));
+            }
+            if function == 0 && header & (1 << 23) == 0 {
+                return None;
+            }
+        }
+        None
+    }
+}
+
+/// Sizes and, if need be, assigns `reg`'s function's BAR0, then turns on memory decoding and bus mastering. Its
+/// registers' CPU address, their bus address, their size, and its INTx line.
 fn nvme_bar(
     pci: &crate::platform::PciHost,
     reg: impl Fn(usize) -> *mut u32,
+    bus_number: u32,
     device: u32,
     function: u32,
-) -> Option<(usize, usize, Option<u16>)> {
+) -> Option<(usize, u64, usize, Option<u16>)> {
     const COMMAND: usize = 0x04;
     const BAR0: usize = 0x10;
     const COMMAND_MEMORY: u32 = 1 << 1;
     const COMMAND_BUS_MASTER: u32 = 1 << 2;
-    // SAFETY: this function's own configuration registers, as `find_nvme`'s; decoding is off while BAR0 is sized.
+    // SAFETY: this function's own configuration registers, as its finder's; decoding is off while BAR0 is sized.
     unsafe {
         let command = core::ptr::read_volatile(reg(COMMAND));
         core::ptr::write_volatile(reg(COMMAND), command & !(COMMAND_MEMORY | COMMAND_BUS_MASTER));
@@ -822,9 +898,9 @@ fn nvme_bar(
         core::ptr::write_volatile(reg(BAR0 + 4), (bus >> 32) as u32);
         core::ptr::write_volatile(reg(COMMAND), command | COMMAND_MEMORY | COMMAND_BUS_MASTER);
         let pin = (core::ptr::read_volatile(reg(0x3c)) >> 8) & 0xff;
-        let line = (pin != 0).then(|| pci.intx_line(pci.bus_first, device, function, pin)).flatten();
+        let line = (pin != 0).then(|| pci.intx_line(bus_number, device, function, pin)).flatten();
         let cpu = window.cpu + (bus - window.pci);
-        Some((cpu as usize, size as usize, line.and_then(|l| u16::try_from(l).ok())))
+        Some((cpu as usize, bus, size as usize, line.and_then(|l| u16::try_from(l).ok())))
     }
 }
 
