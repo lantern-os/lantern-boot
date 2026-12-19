@@ -5,7 +5,11 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
-- **Bring-up groundwork for the K3 Pico-ITX, in QEMU (2026-11-23, [RFC-0039](../lantern-rfcs/rfcs/0039-bring-up-on-the-k3-pico-itx.md), Draft: the board half remains).** Boot reads the
+- **LanternOS runs on the K3 Pico-ITX (2026-12-19, [RFC-0039](../lantern-rfcs/rfcs/0039-bring-up-on-the-k3-pico-itx.md)/[ADR-0044](../lantern-rfcs/adr/0044-bring-up-on-the-k3-pico-itx.md)).** It starts
+  from the board's NVMe, and RFC-0032's proof passes there across a power cycle, run by `scripts/board-run.sh`. The system
+  image states its RFC-0036 hardware tier and three software-only limits at boot, which the runner checks; `BOOT_WAIT` gives
+  a person time to power-cycle.
+- **Bring-up groundwork for the K3 Pico-ITX, in QEMU (2026-11-23, [RFC-0039](../lantern-rfcs/rfcs/0039-bring-up-on-the-k3-pico-itx.md), the QEMU half).** Boot reads the
   machine from the device tree (`src/fdt.rs`, `src/platform.rs`, fixtures in `testdata/`), prints through SBI until it has,
   boots on any hart, and links position-independent, relocating itself (`build.rs`, `src/entry.rs`). The EFI loader puts
   the kernel in the lowest free range, copies the device tree before `ExitBootServices`, and hands over what the firmware
