@@ -863,7 +863,20 @@ pub unsafe fn run(mem_end: usize) -> ! {
         state.tcbs.len(),
         state.kernel_page_tables.in_use()
     );
+    state_hardware_tier();
     crate::println!("system: starting the shell; from here on, only the shell writes to this console");
     // SAFETY: called once, after every program's capabilities, address space and context were populated above.
     unsafe { lantern_kernel::enter_first_thread(shell.tcb) }
+}
+
+/// RFC-0039 §7: which of RFC-0036's two hardware tiers this machine meets, and what stays protected by software alone.
+///
+/// Getting here at all is meeting the first tier. The second can't be met yet on any machine: it needs an IOMMU, a
+/// trusted entropy source and a root of trust, and LanternOS drives none of them, whatever the device tree lists. When a
+/// stream of RFC-0036 closes one, its line here must become a check of the machine.
+fn state_hardware_tier() {
+    crate::println!("system: hardware tier: runs LanternOS; doesn't meet Phase 4's security requirements (RFC-0036)");
+    crate::println!("system: software-only limit: no IOMMU confinement: a driver's device can reach all memory");
+    crate::println!("system: software-only limit: no trusted hardware entropy");
+    crate::println!("system: software-only limit: no hardware root of trust: keys are software-held, logs and disk can be rolled back, boot isn't verified");
 }

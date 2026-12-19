@@ -8,10 +8,12 @@
 #                                                pseudo-terminal, and "power-cycles" by restarting QEMU
 #
 #   BOARD     a name for the record (default: qemu, or k3-pico-itx with SERIAL)
+#   BOOT_WAIT seconds to wait for the prompt, including the time a person takes to power-cycle (default: 180)
 #   RECORD    1 to keep the console log and results under hardware/$BOARD/runs/ (default: 1 with SERIAL)
 #
 # Cases:
 #   first boot   the console comes up; `run confined-fs-probe`, answered "always", finishes; a file is written
+#   both         it states its RFC-0036 hardware tier and software-only limits (RFC-0039 §7)
 #   reboot       after a power cycle, the probe runs again without asking, and the file reads back
 #
 # Exits nonzero on any mismatch.
@@ -30,6 +32,7 @@ HOST=$(rustc -vV | sed -n 's/^host: //p')
 TARGET=target/riscv64gc-unknown-none-elf/release
 BOARD=${BOARD:-$([ -n "${SERIAL:-}" ] && echo k3-pico-itx || echo qemu)}
 RECORD=${RECORD:-$([ -n "${SERIAL:-}" ] && echo 1 || echo 0)}
+BOOT_WAIT=${BOOT_WAIT:-180}
 [ -n "${SERIAL:-}" ] || [ -n "${QEMU:-}" ] || { echo "set SERIAL=/dev/ttyUSB0 (a board) or QEMU=1"; exit 2; }
 
 if [ -n "${QEMU:-}" ]; then
@@ -106,12 +109,14 @@ TEXT='kept across a power cycle'
 
 CASE='first boot'
 power_on
-expect 'Type help for commands.' && {
+expect 'Type help for commands.' "$BOOT_WAIT" && {
     type_line 'run confined-fs-probe'
     expect "$PROMPT" 60 && type_line a && expect "$DONE" 60
     type_line "write 1 $TEXT" && expect 'written, as you.' 30
 }
 grep -aq PANIC "$WORK/out" && fail 'a panic'
+grep -aqF 'system: hardware tier: ' "$WORK/out" || fail "didn't state its hardware tier"
+[ "$(grep -acF 'system: software-only limit: ' "$WORK/out")" = 3 ] || fail "didn't list its three software-only limits"
 cp "$WORK/out" "$WORK/first.log"
 power_off
 [ "$failures" = 0 ] && printf 'ok    %s\n' "$CASE"
@@ -119,13 +124,15 @@ power_off
 CASE='reboot'
 before=$failures
 power_on
-expect 'Type help for commands.' && {
+expect 'Type help for commands.' "$BOOT_WAIT" && {
     type_line 'run confined-fs-probe'
     expect "$DONE" 60
     type_line 'read 1' && expect "  $TEXT" 30
 }
 grep -aqF "$PROMPT" "$WORK/out" && fail 'asked again: the decision was lost'
 grep -aq PANIC "$WORK/out" && fail 'a panic'
+grep -aqF 'system: hardware tier: ' "$WORK/out" || fail "didn't state its hardware tier"
+[ "$(grep -acF 'system: software-only limit: ' "$WORK/out")" = 3 ] || fail "didn't list its three software-only limits"
 cp "$WORK/out" "$WORK/reboot.log"
 power_off
 [ "$failures" = "$before" ] && printf 'ok    %s\n' "$CASE"
@@ -134,7 +141,7 @@ if [ "$RECORD" = 1 ]; then
     RUN="hardware/$BOARD/runs/$(date -u +%Y%m%dT%H%M%SZ)"
     mkdir -p "$RUN"
     cp "$WORK/first.log" "$WORK/reboot.log" "$RUN/"
-    { echo "board: $BOARD"; echo "commit: $(git rev-parse --short HEAD)"; echo "failures: $failures"; } >"$RUN/result"
+    { echo "board: $BOARD"; echo "commit: $(git describe --always --dirty)"; echo "failures: $failures"; } >"$RUN/result"
     echo "recorded in $RUN"
 fi
 [ "$failures" -eq 0 ] && echo 'all passed' || { echo "$failures failed"; exit 1; }
