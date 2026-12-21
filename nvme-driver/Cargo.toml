@@ -15,6 +15,10 @@ path = "src/main.rs"
 # when pushing lantern-boot standalone (same split as lantern-kernel -> lantern-hal).
 lantern-abi = { git = "https://github.com/lantern-os/lantern-abi", branch = "main", features = ["rt"] }
 
+[features]
+# The hostile driver lantern-boot-iommu-demo runs (RFC-0040): it asks its controller to write memory that isn't its own.
+hostile = []
+
 [profile.dev]
 panic = "abort"
 

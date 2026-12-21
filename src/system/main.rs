@@ -7,6 +7,8 @@
 #[cfg(target_arch = "riscv64")]
 #[path = "../designware.rs"]
 mod designware;
+#[path = "../iommu.rs"]
+mod iommu;
 #[path = "../elf.rs"]
 mod elf;
 

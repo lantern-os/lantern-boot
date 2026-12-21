@@ -33,6 +33,19 @@ TARGET=target/riscv64gc-unknown-none-elf/release
 BOARD=${BOARD:-$([ -n "${SERIAL:-}" ] && echo k3-pico-itx || echo qemu)}
 RECORD=${RECORD:-$([ -n "${SERIAL:-}" ] && echo 1 || echo 0)}
 BOOT_WAIT=${BOOT_WAIT:-180}
+# RFC-0040: whether the machine confines its disk: the K3 does, and QEMU with an IOMMU and the disk on PCIe.
+if [ -z "${CONFINED:-}" ]; then
+    case "$BOARD,${DISK_BUS:-virtio},${MACHINE:-virt}" in
+    k3-pico-itx,* | qemu,nvme,*iommu-sys=on*) CONFINED=1 ;;
+    *) CONFINED=0 ;;
+    esac
+fi
+# RFC-0040: QEMU's IOMMU starts refusing everything, so the firmware couldn't read the disk; start it passing everything,
+# as the K3's firmware leaves its own, until LanternOS turns it on.
+IOMMU_START=()
+case "${MACHINE:-}" in *iommu-sys=on*) IOMMU_START=(-global riscv-iommu-device.off=off) ;; esac
+DISK_DEVICE=virtio-blk-device
+[ "${DISK_BUS:-virtio}" = nvme ] && DISK_DEVICE=nvme,serial=lantern
 [ -n "${SERIAL:-}" ] || [ -n "${QEMU:-}" ] || { echo "set SERIAL=/dev/ttyUSB0 (a board) or QEMU=1"; exit 2; }
 
 if [ -n "${QEMU:-}" ]; then
@@ -58,10 +71,10 @@ fail() {
 power_on() {
     : >"$WORK/out"
     if [ -n "${QEMU:-}" ]; then
-        qemu-system-riscv64 -machine "${MACHINE:-virt}",acpi=off -m 256M -display none -serial pty -monitor none \
+        qemu-system-riscv64 -machine "${MACHINE:-virt}",acpi=off ${SMP:+-smp "$SMP"} ${CPU:+-cpu "$CPU"} -m 256M -display none -serial pty -monitor none \
             -drive "if=pflash,unit=0,format=raw,readonly=on,file=$CODE" -drive "if=pflash,unit=1,format=raw,file=$WORK/vars.fd" \
-            -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$WORK/disk.img,id=disk" \
-            -device virtio-blk-device,drive=disk >"$WORK/qemu" 2>&1 &
+            "${IOMMU_START[@]}" -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$WORK/disk.img,id=disk" \
+            -device "$DISK_DEVICE,drive=disk" >"$WORK/qemu" 2>&1 &
         QEMU_PID=$!
         for _ in $(seq 1 50); do
             SERIAL=$(sed -n 's|.*redirected to \(/dev/pts/[0-9]*\).*|\1|p' "$WORK/qemu")
@@ -103,6 +116,22 @@ expect() {
     return 1
 }
 
+# check_tier: the machine's statement of its tier and limits. With CONFINED=1 (RFC-0040) its disk must be behind the IOMMU,
+# and the missing confinement not among its limits; otherwise it must be.
+check_tier() {
+    grep -aqF 'system: hardware tier: ' "$WORK/out" || fail "didn't state its hardware tier"
+    local limits
+    limits=$(grep -acF 'system: software-only limit: ' "$WORK/out")
+    if [ "$CONFINED" = 1 ]; then
+        grep -aqF 'system: IOMMU on: the disk ' "$WORK/out" || fail "didn't say its disk is confined"
+        grep -aqF 'no IOMMU confinement' "$WORK/out" && fail 'listed missing IOMMU confinement as a limit'
+        [ "$limits" = 2 ] || fail "want two software-only limits, got $limits"
+    else
+        grep -aqF 'no IOMMU confinement' "$WORK/out" || fail "didn't list missing IOMMU confinement as a limit"
+        [ "$limits" = 3 ] || fail "want three software-only limits, got $limits"
+    fi
+}
+
 PROMPT='allow? [y]es once, [a]lways, [n]o, n[e]ver >'
 DONE='lantern: "confined-fs-probe" finished.'
 TEXT='kept across a power cycle'
@@ -115,8 +144,7 @@ expect 'Type help for commands.' "$BOOT_WAIT" && {
     type_line "write 1 $TEXT" && expect 'written, as you.' 30
 }
 grep -aq PANIC "$WORK/out" && fail 'a panic'
-grep -aqF 'system: hardware tier: ' "$WORK/out" || fail "didn't state its hardware tier"
-[ "$(grep -acF 'system: software-only limit: ' "$WORK/out")" = 3 ] || fail "didn't list its three software-only limits"
+check_tier
 cp "$WORK/out" "$WORK/first.log"
 power_off
 [ "$failures" = 0 ] && printf 'ok    %s\n' "$CASE"
@@ -131,8 +159,7 @@ expect 'Type help for commands.' "$BOOT_WAIT" && {
 }
 grep -aqF "$PROMPT" "$WORK/out" && fail 'asked again: the decision was lost'
 grep -aq PANIC "$WORK/out" && fail 'a panic'
-grep -aqF 'system: hardware tier: ' "$WORK/out" || fail "didn't state its hardware tier"
-[ "$(grep -acF 'system: software-only limit: ' "$WORK/out")" = 3 ] || fail "didn't list its three software-only limits"
+check_tier
 cp "$WORK/out" "$WORK/reboot.log"
 power_off
 [ "$failures" = "$before" ] && printf 'ok    %s\n' "$CASE"

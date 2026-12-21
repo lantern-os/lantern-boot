@@ -309,6 +309,13 @@ impl<'a> Node<'a> {
         }
     }
 
+    /// The `index`th 32-bit cell of `name`, if the property is there and that long.
+    #[allow(dead_code)]
+    pub fn u32_prop_at(&self, name: &[u8], index: usize) -> Result<Option<u32>, FdtError> {
+        let cell = self.prop(name)?.and_then(|v| v.get(4 * index..4 * index + 4));
+        Ok(cell.map(|b| u32::from_be_bytes(b.try_into().unwrap())))
+    }
+
     /// A one- or two-cell property, such as `timebase-frequency`.
     pub fn u64_prop(&self, name: &[u8]) -> Result<Option<u64>, FdtError> {
         match self.prop(name)? {
@@ -630,7 +637,7 @@ pub(crate) mod tests {
 
     #[test]
     fn every_fixture_parses_and_no_corruption_panics() {
-        for name in ["qemu-virt.dtb", "qemu-virt-aia.dtb", "k3-pico-itx.dtb"] {
+        for name in ["qemu-virt.dtb", "qemu-virt-aia.dtb", "qemu-virt-iommu.dtb", "k3-pico-itx.dtb"] {
             let dtb = fixture(name);
             let fdt = Fdt::new(&dtb).unwrap();
             assert!(fdt.find(b"/cpus").unwrap().is_some(), "{name}");
