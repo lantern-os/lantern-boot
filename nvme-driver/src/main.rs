@@ -5,9 +5,10 @@
 //! and its own VSpace to map them. It serves raw sectors over an RFC-0019 channel to one client, under one badge, the
 //! volume's, exactly as the virtio-blk driver does. **It parses nothing from the disk.**
 //!
-//! **It is trusted with all memory.** Until IOMMU confinement (RFC-0039's stream D), the controller reaches whatever
-//! physical address the driver writes into a command. It writes only the addresses of its own DMA Frames, which only a
-//! DMA `Untyped` can reveal, but nothing below it enforces that. RFC-0023's checklist carries the row.
+//! **What its controller can reach:** whatever physical address the driver writes into a command, unless the machine has an
+//! IOMMU. There, boot confines the controller to this driver's DMA `Untyped`
+//! ([RFC-0040](../../lantern-rfcs/rfcs/0040-iommu-confined-drivers.md)). The `hostile` feature builds the driver that tests
+//! that: it asks for memory that isn't its own.
 //!
 //! NVMe 1.4: the admin queue, then one I/O submission and completion queue of 16 entries, one command at a time,
 //! namespace 1 only, 512-byte logical blocks only (as QEMU's and most drives' default), each transfer at most one 4 KiB
@@ -166,6 +167,8 @@ struct Controller {
 fn run(arg0: usize) -> ! {
     lantern_abi::rt::report_panics_via(FAILURE);
     let mut controller = init(arg0 & ARG0_INTERRUPT != 0).unwrap_or_else(|step| fail(step));
+    #[cfg(feature = "hostile")]
+    attack(&mut controller, arg0 as u64 & !0xfff);
     // SAFETY: the loader mapped the channel shared with the volume read/write at CHANNEL_VADDR.
     let mut channel = unsafe { Channel::new(ENDPOINT, CHANNEL_VADDR as *mut u8) };
     let mut request = [0u8; block::HEADER + MAX_BYTES];
@@ -387,6 +390,40 @@ fn submit(queue: &mut Queue, command: Command, interrupt: bool) -> bool {
     }
     // The command ID it answered, and its status field: 0 is success.
     dw3 & 0xffff == id as u32 && dw3 >> 17 == 0
+}
+
+/// The hostile driver, only ever in `lantern-boot-iommu-demo`: having shown its controller works in its own memory (`init`
+/// identified it there), asks it to write 4 KiB at `target`, which isn't. It says how the controller answered: 1 for
+/// success, 0 for an error, 2 for no answer.
+#[cfg(feature = "hostile")]
+fn attack(controller: &mut Controller, target: u64) {
+    let queue = &mut controller.admin;
+    let id = queue.next_id;
+    let at = queue.sq + queue.tail as usize * SQE;
+    for (i, dword) in [ADMIN_IDENTIFY as u32 | (id as u32) << 16, 0, 0, 0, 0, 0, target as u32, (target >> 32) as u32, 0, 0, 1]
+        .into_iter()
+        .chain([0; 5])
+        .enumerate()
+    {
+        // SAFETY: as `submit`.
+        unsafe { core::ptr::write_volatile((at + 4 * i) as *mut u32, dword) };
+    }
+    barrier();
+    set32(queue.sq_doorbell, (queue.tail as u32 + 1) % ENTRIES as u32);
+    let entry = queue.cq + queue.head as usize * CQE;
+    // SAFETY: as `submit`.
+    let dw3 = || unsafe { core::ptr::read_volatile((entry + 12) as *const u32) };
+    // Polled, so that a controller that never answers is also an answer.
+    let answer = (0..READY_LOOKS)
+        .find_map(|_| {
+            let _ = sys::yield_now();
+            ((dw3() >> 16) & 1 == queue.phase as u32).then(|| (dw3() >> 17 == 0) as usize)
+        })
+        .unwrap_or(2);
+    let _ = sys::signal_with(ENDPOINT, answer, dw3() as usize >> 17);
+    loop {
+        let _ = sys::wait(NOTIFY);
+    }
 }
 
 fn fail(step: usize) -> ! {

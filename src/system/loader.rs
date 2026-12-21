@@ -320,34 +320,35 @@ fn shell_arg0() -> usize {
 #[derive(Clone, Copy)]
 enum Disk {
     Virtio { paddr: usize, line: u16 },
-    Nvme { paddr: usize, size: usize, line: Option<u16> },
+    Nvme(launch::Nvme),
 }
 
 impl Disk {
     fn line(self) -> Option<u16> {
         match self {
             Disk::Virtio { line, .. } => Some(line),
-            Disk::Nvme { line, .. } => line,
+            Disk::Nvme(nvme) => nvme.line,
         }
     }
 
     fn elf(self) -> &'static [u8] {
         match self {
             Disk::Virtio { .. } => BLK_DRIVER_ELF,
-            Disk::Nvme { .. } => NVME_DRIVER_ELF,
+            Disk::Nvme(_) => NVME_DRIVER_ELF,
         }
     }
 
     fn arg0(self) -> usize {
         match self {
-            Disk::Nvme { line: Some(_), .. } => NVME_ARG0_INTERRUPT,
+            Disk::Nvme(launch::Nvme { line: Some(_), .. }) => NVME_ARG0_INTERRUPT,
             _ => 0,
         }
     }
 
     fn paddr(self) -> usize {
         match self {
-            Disk::Virtio { paddr, .. } | Disk::Nvme { paddr, .. } => paddr,
+            Disk::Virtio { paddr, .. } => paddr,
+            Disk::Nvme(nvme) => nvme.paddr,
         }
     }
 
@@ -355,7 +356,7 @@ impl Disk {
     fn register_pages(self) -> usize {
         match self {
             Disk::Virtio { .. } => 1,
-            Disk::Nvme { size, .. } => 2.min(size / 0x1000),
+            Disk::Nvme(nvme) => 2.min(nvme.size / 0x1000),
         }
     }
 }
@@ -432,7 +433,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
     let archiver_reader = mint(state, &mut next_slot, archiver_endpoint, Rights::WRITE, ARCHIVER_READER_BADGE);
     // RFC-0039: the disk is an NVMe controller's, if the machine has one, otherwise a virtio-blk device's.
     let disk = match launch::find_nvme() {
-        Some((paddr, size, line)) => Disk::Nvme { paddr, size, line },
+        Some(nvme) => Disk::Nvme(nvme),
         None => {
             let (paddr, line) = launch::find_virtio_blk().expect("no NVMe or virtio-blk disk: this image needs a disk");
             Disk::Virtio { paddr, line }
@@ -445,7 +446,8 @@ pub unsafe fn run(mem_end: usize) -> ! {
         launch::irq_handler(state, root, line, driver_irq);
     }
     let driver_dma = slot(&mut next_slot);
-    launch::dma_untyped(state, root, untyped_cptr, driver_dma, DMA_BYTES);
+    let disk_memory = launch::dma_untyped(state, root, untyped_cptr, driver_dma, DMA_BYTES);
+    let disk_confined = confine_disk(disk, disk_memory);
     // The binder's endpoint: the shell's control badge, the launcher's registration badge, and one per app slot.
     let binder_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
     let binder_control = mint(state, &mut next_slot, binder_endpoint, Rights::WRITE, launch::CONTROL_BADGE);
@@ -863,20 +865,73 @@ pub unsafe fn run(mem_end: usize) -> ! {
         state.tcbs.len(),
         state.kernel_page_tables.in_use()
     );
-    state_hardware_tier();
+    let unconfined = [("disk", !disk_confined), ("random-number-generator", rng_device.is_some()), ("network-card", net_device.is_some())];
+    state_hardware_tier(&unconfined);
     crate::println!("system: starting the shell; from here on, only the shell writes to this console");
     // SAFETY: called once, after every program's capabilities, address space and context were populated above.
     unsafe { lantern_kernel::enter_first_thread(shell.tcb) }
 }
 
+/// Everything the IOMMU reads: written once, by [`confine_disk`].
+static mut IOMMU_TABLES: crate::iommu::Tables = crate::iommu::Tables::new();
+
+/// RFC-0040: turns the machine's IOMMU on, if it has one, with one window: the disk's controller reaches its driver's DMA
+/// memory, the 2 MiB at `memory`, and nothing else. Then lets the controller use memory. Whether the disk is confined. A
+/// machine whose IOMMU can't be turned on is refused.
+fn confine_disk(disk: Disk, memory: usize) -> bool {
+    const { assert!(DMA_BYTES as u64 == crate::iommu::WINDOW) };
+    let device_id = match disk {
+        Disk::Nvme(nvme) => nvme.device_id,
+        Disk::Virtio { .. } => None,
+    };
+    if let Some(iommu) = crate::platform::get().iommu {
+        let window = device_id.map(|device_id| crate::iommu::Window { device_id, base: memory as u64 });
+        let bypass = crate::iommu::Bypass::of(&iommu, window.map(|w| w.device_id));
+        // SAFETY: the IOMMU's and bypass registers, from the device tree, identity-reachable in boot's S-mode. The tables
+        // are this image's, at their physical address, and this function, called once, is all that touches them; no program
+        // is given any of it. The disk isn't mastering the bus: `find_nvme` turned that off.
+        let enabled = unsafe {
+            let tables = &mut *core::ptr::addr_of_mut!(IOMMU_TABLES);
+            crate::iommu::enable(iommu.registers as usize, tables, window.as_slice(), bypass, lantern_hal::riscv64_flush_for_dma)
+        };
+        match enabled {
+            Ok(()) => {}
+            Err(crate::iommu::IommuError::Bypassed) => panic!(
+                "the disk's PCIe port was brought up bypassing the IOMMU, so it can't be confined: the firmware must clear the \
+                 port's bypass bit before it uses the port (RFC-0040; on the K3, U-Boot's env_k3.txt)"
+            ),
+            Err(why) => panic!("this machine's IOMMU can't be turned on, so its devices can't be confined: {why:?}"),
+        }
+        if let Some(w) = window {
+            crate::println!("system: IOMMU on: the disk (device {:#x}) reaches only its driver's memory, {memory:#x}..{:#x}", w.device_id, memory + DMA_BYTES);
+        }
+    }
+    if let Disk::Nvme(nvme) = disk {
+        nvme.start_dma();
+    }
+    device_id.is_some()
+}
+
 /// RFC-0039 §7: which of RFC-0036's two hardware tiers this machine meets, and what stays protected by software alone.
+/// `devices` are those LanternOS might drive, and whether each is in use without an IOMMU's confinement (RFC-0040).
 ///
-/// Getting here at all is meeting the first tier. The second can't be met yet on any machine: it needs an IOMMU, a
-/// trusted entropy source and a root of trust, and LanternOS drives none of them, whatever the device tree lists. When a
-/// stream of RFC-0036 closes one, its line here must become a check of the machine.
-fn state_hardware_tier() {
+/// Getting here at all is meeting the first tier. The second can't be met yet on any machine: it needs a trusted entropy
+/// source and a root of trust, and LanternOS drives neither, whatever the device tree lists. When a stream of RFC-0036
+/// closes one, its line here must become a check of the machine.
+fn state_hardware_tier(devices: &[(&str, bool); 3]) {
     crate::println!("system: hardware tier: runs LanternOS; doesn't meet Phase 4's security requirements (RFC-0036)");
-    crate::println!("system: software-only limit: no IOMMU confinement: a driver's device can reach all memory");
+    let unconfined = |i: usize| devices.get(i).filter(|(_, unconfined)| *unconfined).map_or("", |(name, _)| *name);
+    if crate::platform::get().iommu.is_none() {
+        crate::println!("system: software-only limit: no IOMMU confinement: a driver's device can reach all memory");
+    } else if devices.iter().any(|(_, unconfined)| *unconfined) {
+        // Virtio-mmio devices in QEMU, which its IOMMU doesn't cover.
+        crate::println!(
+            "system: software-only limit: no IOMMU confinement for: {} {} {}",
+            unconfined(0),
+            unconfined(1),
+            unconfined(2)
+        );
+    }
     crate::println!("system: software-only limit: no trusted hardware entropy");
     crate::println!("system: software-only limit: no hardware root of trust: keys are software-held, logs and disk can be rolled back, boot isn't verified");
 }

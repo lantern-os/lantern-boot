@@ -22,6 +22,10 @@ VARS_TEMPLATE="${EDK2_VARS:-/usr/share/qemu-efi-riscv64/RISCV_VIRT_VARS.fd}"
 WORK=$(mktemp -d)
 QEMU_PID=
 trap '[ -n "$QEMU_PID" ] && kill "$QEMU_PID" 2>/dev/null; rm -rf "$WORK"' EXIT
+# RFC-0040: QEMU's IOMMU starts refusing everything, so the firmware couldn't read the disk; start it passing everything,
+# as the K3's firmware leaves its own, until LanternOS turns it on.
+IOMMU_START=()
+case "${MACHINE:-}" in *iommu-sys=on*) IOMMU_START=(-global riscv-iommu-device.off=off) ;; esac
 HOST=$(rustc -vV | sed -n 's/^host: //p')
 TARGET=target/riscv64gc-unknown-none-elf/release
 
@@ -47,7 +51,7 @@ boot() {
     mkfifo "$WORK/in"
     qemu-system-riscv64 -machine "${MACHINE:-virt}",acpi=off ${SMP:+-smp "$SMP"} ${CPU:+-cpu "$CPU"} -m 256M -nographic \
         -drive "if=pflash,unit=0,format=raw,readonly=on,file=$CODE" -drive "if=pflash,unit=1,format=raw,file=$WORK/vars.fd" \
-        -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$WORK/disk.img,id=disk" \
+        "${IOMMU_START[@]}" -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$WORK/disk.img,id=disk" \
         $(disk_device) <"$WORK/in" >"$WORK/out" 2>&1 &
     QEMU_PID=$!
     exec 3>"$WORK/in"

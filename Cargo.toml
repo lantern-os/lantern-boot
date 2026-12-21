@@ -54,6 +54,12 @@ name = "lantern-boot-deadline-demo"
 path = "src/deadline_demo/main.rs"
 
 [[bin]]
+# RFC-0040's proof: a hostile NVMe driver has its controller write outside its own memory, and the IOMMU refuses it.
+# See src/iommu_demo/loader.rs's module doc.
+name = "lantern-boot-iommu-demo"
+path = "src/iommu_demo/main.rs"
+
+[[bin]]
 # RFC-0030's proof: a confined nursery builds, loses and reclaims child processes, more of them than any kernel pool
 # holds. See src/lifecycle_demo/loader.rs's module doc.
 name = "lantern-boot-lifecycle-demo"
@@ -97,6 +103,9 @@ lantern-kernel = { git = "https://github.com/lantern-os/lantern-kernel", branch 
 audit-quota-test = []
 # RFC-0038's console matrix: small audit sectors, so the ring fills and the archiver exports within a test.
 audit-ring-test = []
+# `scripts/iommu-demo.sh` only: the demo leaves the IOMMU off, to show the attack would land (RFC-0040).
+iommu-off = []
+iommu-probe = []
 # `scripts/irq-demo.sh` only: the irq demo's spinner parks instead of spinning, so the kernel must idle (RFC-0027).
 irq-idle = []
 # `scripts/console-matrix.sh` only: lowers the system image's consent limit from 60 to 2 seconds (RFC-0028). It can only

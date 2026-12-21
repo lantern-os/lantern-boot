@@ -82,6 +82,32 @@ pub struct Window {
     pub size: u64,
 }
 
+/// The machine's IOMMU (RFC-0040): a standard RISC-V one's register page, and on the K3 the register whose bits send its PCIe
+/// ports around it.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Iommu {
+    pub registers: u64,
+    /// The register's address, and the bits to clear.
+    pub bypass: Option<(u64, u32)>,
+}
+
+impl Iommu {
+    /// The bypass bit of the port `device_id` is on: the K3's `iommu-map` gives port n (A, B, C) the IDs from `n << 16`,
+    /// and its bit is `5 + n`. None without a bypass register, or for an ID past port C.
+    pub fn bypass_bit(&self, device_id: u32) -> Option<u32> {
+        let (_, bits) = self.bypass?;
+        let bit = 1u32.checked_shl(5 + (device_id >> 16))?;
+        (bits & bit != 0).then_some(bit)
+    }
+}
+
+/// The K3's `PCIE_SUBSYS_MGMT`, in its APMU system controller: bits 5 to 7 bypass the IOMMU for PCIe ports A to C.
+const K3_PCIE_SUBSYS_MGMT: u64 = 0x1d8;
+const K3_IOMMU_BYPASS: u32 = 0b111 << 5;
+
+/// The most `iommu-map` ranges recorded for a host.
+pub const MAX_IOMMU_MAP: usize = 4;
+
 /// The most INTx routes recorded: QEMU's map has 4 devices by 4 pins.
 pub const MAX_INTX: usize = 32;
 
@@ -97,7 +123,9 @@ pub enum PciConfig {
     /// A DesignWare root complex with SpacemiT's glue (`spacemit,k1-pcie`), the K3's: its root port's own registers
     /// (`dbi`), its outbound address-translation unit (`atu`), the window that unit sends configuration requests
     /// through (`config`), and the glue's link status (`link`). See [`crate::designware`].
-    DesignWare { dbi: Region, atu: Region, config: Region, link: Region },
+    /// `control` is the address of the port's clock and reset register, in the SoC's power controller, which is readable
+    /// whether or not the port is on.
+    DesignWare { dbi: Region, atu: Region, config: Region, link: Region, control: u64 },
 }
 
 /// A PCIe host (RFC-0039 §4).
@@ -115,9 +143,19 @@ pub struct PciHost {
     /// `(masked address, pin, line)`: INTx routes to [`Platform::intc`].
     intx: [(u32, u32, u32); MAX_INTX],
     intx_n: usize,
+    /// `iommu-map`: `(first requester ID, first device ID, how many)` that reach [`Platform::iommu`].
+    iommu_map: [(u32, u32, u32); MAX_IOMMU_MAP],
+    iommu_map_n: usize,
 }
 
 impl PciHost {
+    /// The ID the machine's IOMMU knows a function by, if the function is behind it.
+    pub fn iommu_device_id(&self, bus: u32, device: u32, function: u32) -> Option<u32> {
+        let requester = bus << 8 | device << 3 | function;
+        let map = &self.iommu_map[..self.iommu_map_n];
+        map.iter().find_map(|&(first, id, count)| (requester.checked_sub(first)? < count).then(|| id.checked_add(requester - first))?)
+    }
+
     /// The line on [`Platform::intc`] that `device`'s INTx `pin` (1 to 4) reaches, on the host's root bus.
     pub fn intx_line(&self, bus: u32, device: u32, function: u32, pin: u32) -> Option<u32> {
         let address = (bus << 16 | device << 11 | function << 8) & self.intx_mask;
@@ -138,6 +176,8 @@ pub enum PlatformError {
     ConsoleUnsupported,
     /// Neither a PLIC with an S-mode context for the boot hart, nor an MSI-mode APLIC with a supervisor IMSIC for it.
     NoInterruptController,
+    /// A PCIe host is behind an IOMMU this system can't program (RFC-0040): refused, not run unprotected.
+    IommuUnsupported,
     /// No usable RAM.
     NoMemory,
     /// DMA isn't cache-coherent, and the boot hart lacks `Svpbmt` or `Zicbom`, so DMA buffers can't be kept coherent.
@@ -174,6 +214,7 @@ pub struct Platform {
     virtio_n: usize,
     pci: [Option<PciHost>; MAX_PCI],
     pci_n: usize,
+    pub iommu: Option<Iommu>,
 }
 
 /// The compatible strings of UARTs this console drives: all 16550 register layouts.
@@ -280,6 +321,7 @@ impl Platform {
             virtio_n: 0,
             pci: [None; MAX_PCI],
             pci_n: 0,
+            iommu: None,
         };
         platform.memory(&fdt)?;
         platform.devices(&fdt, intc_phandle)?;
@@ -503,8 +545,52 @@ impl Platform {
             return Err(PlatformError::TooMany);
         }
         for node in nodes.iter().flatten() {
-            let host = Self::pci_host(fdt, node, intc)?;
+            let mut host = Self::pci_host(fdt, node, intc)?;
+            self.iommu_map(fdt, node, &mut host)?;
             push(&mut self.pci, &mut self.pci_n, Some(host))?;
+        }
+        Ok(())
+    }
+
+    /// `node`'s `iommu-map`, into `host`, and the IOMMU it names, into [`Platform::iommu`] (RFC-0040 §6). The K3's IOMMU is
+    /// marked disabled in its tree, only because the vendor's Linux doesn't use it, so it counts anyway; any other
+    /// disabled one doesn't.
+    fn iommu_map(&mut self, fdt: &Fdt, node: &Node, host: &mut PciHost) -> Result<(), PlatformError> {
+        let Some(map) = node.prop(b"iommu-map")? else { return Ok(()) };
+        if map.len() % 16 != 0 {
+            return Err(FdtError::Truncated.into());
+        }
+        for entry in map.chunks_exact(16) {
+            let cell = |i: usize| u32::from_be_bytes(entry[4 * i..4 * i + 4].try_into().unwrap());
+            let (first, phandle, id, count) = (cell(0), cell(1), cell(2), cell(3));
+            if count == 0 {
+                continue;
+            }
+            let iommu = fdt.by_phandle(phandle)?.ok_or(PlatformError::IommuUnsupported)?;
+            let k3 = iommu.is_compatible(b"spacemit,k3-iommu")?;
+            if !k3 && !iommu.is_enabled()? {
+                continue;
+            }
+            if !k3 && !iommu.is_compatible(b"riscv,iommu")? {
+                return Err(PlatformError::IommuUnsupported);
+            }
+            let (registers, _) = iommu.reg(0)?.ok_or(PlatformError::IommuUnsupported)?;
+            let bypass = if k3 {
+                let (base, size) = Self::k3_apmu(fdt, node)?.ok_or(PlatformError::IommuUnsupported)?;
+                if size < K3_PCIE_SUBSYS_MGMT + 4 {
+                    return Err(PlatformError::IommuUnsupported);
+                }
+                Some((base + K3_PCIE_SUBSYS_MGMT, K3_IOMMU_BYPASS))
+            } else {
+                None
+            };
+            let found = Iommu { registers, bypass };
+            // One IOMMU: a machine with several needs more than this.
+            if self.iommu.is_some_and(|known| known != found) {
+                return Err(PlatformError::IommuUnsupported);
+            }
+            self.iommu = Some(found);
+            push(&mut host.iommu_map, &mut host.iommu_map_n, (first, id, count))?;
         }
         Ok(())
     }
@@ -514,13 +600,27 @@ impl Platform {
         self.pci[..self.pci_n].iter().flatten()
     }
 
+    /// The K3's power controller (APMU), `(base, size)`, as a PCIe host's `spacemit,apmu` names it.
+    fn k3_apmu(fdt: &Fdt, host: &Node) -> Result<Option<(u64, u64)>, PlatformError> {
+        let Some(phandle) = host.u32_prop_at(b"spacemit,apmu", 0)? else { return Ok(None) };
+        match fdt.by_phandle(phandle)? {
+            Some(apmu) => Ok(apmu.reg(0)?),
+            None => Ok(None),
+        }
+    }
+
     fn pci_host(fdt: &Fdt, node: &Node, intc: u32) -> Result<PciHost, PlatformError> {
         let config = if node.is_compatible(b"spacemit,k1-pcie")? {
             let named = |name: &[u8]| -> Result<Region, PlatformError> {
                 let (base, size) = node.reg_named(name)?.ok_or(FdtError::Truncated)?;
                 Ok(Region { base, size })
             };
-            PciConfig::DesignWare { dbi: named(b"dbi")?, atu: named(b"atu")?, config: named(b"config")?, link: named(b"link")? }
+            let control = match (Self::k3_apmu(fdt, node)?, node.u32_prop_at(b"spacemit,apmu", 1)?) {
+                (Some((base, size)), Some(offset)) if offset as u64 + 4 <= size => base + offset as u64,
+                _ => return Err(FdtError::Truncated.into()),
+            };
+            let (dbi, atu, config, link) = (named(b"dbi")?, named(b"atu")?, named(b"config")?, named(b"link")?);
+            PciConfig::DesignWare { dbi, atu, config, link, control }
         } else {
             let (base, size) = node.reg(0)?.ok_or(FdtError::Truncated)?;
             PciConfig::Ecam(Region { base, size })
@@ -574,6 +674,8 @@ impl Platform {
             intx_mask: 0,
             intx: [(0, 0, 0); MAX_INTX],
             intx_n: 0,
+            iommu_map: [(0, 0, 0); MAX_IOMMU_MAP],
+            iommu_map_n: 0,
         };
         if let (Some(mask), Some(map)) = (node.prop(b"interrupt-map-mask")?, node.prop(b"interrupt-map")?) {
             host.intx_mask = cell(mask, 0)?;
@@ -904,6 +1006,31 @@ mod tests {
     }
 
     #[test]
+    fn the_iommu_and_each_hosts_ids_are_read() {
+        let p = Platform::parse(&fixture("qemu-virt-iommu.dtb"), 0).unwrap();
+        assert_eq!(p.iommu, Some(Iommu { registers: 0x301_0000, bypass: None }));
+        assert_eq!(p.iommu.unwrap().bypass_bit(0x100), None, "no bypass register, no bit");
+        let host = p.pci().next().unwrap();
+        // QEMU's map starts with an empty range, for the IOMMU's own place when it's a PCI device.
+        assert_eq!((host.iommu_device_id(0, 1, 0), host.iommu_device_id(1, 0, 0)), (Some(0x08), Some(0x100)));
+
+        // The K3's, though its node is disabled: ports A to C, and the bits that bypass it for them.
+        let p = Platform::parse(&fixture("k3-pico-itx.dtb"), 0).unwrap();
+        assert_eq!(p.iommu, Some(Iommu { registers: 0xc0f0_0000, bypass: Some((0xd428_29d8, 0xe0)) }));
+        let ids: Vec<_> = p.pci().map(|host| host.iommu_device_id(1, 0, 0)).collect();
+        assert_eq!(ids, [Some(0x100), Some(0x1_0100), Some(0x2_0100), None]);
+        // Each port's bypass bit, from its devices' IDs: the NVMe on port A is bit 5.
+        let iommu = p.iommu.unwrap();
+        let bits: Vec<_> = [0x100, 0x1_0100, 0x2_0100, 0x3_0000, u32::MAX].map(|id| iommu.bypass_bit(id)).to_vec();
+        assert_eq!(bits, [Some(0x20), Some(0x40), Some(0x80), None, None]);
+
+        for name in ["qemu-virt.dtb", "qemu-virt-aia.dtb"] {
+            let p = Platform::parse(&fixture(name), 0).unwrap();
+            assert_eq!((p.iommu, p.pci().next().unwrap().iommu_device_id(0, 1, 0)), (None, None), "{name}");
+        }
+    }
+
+    #[test]
     fn the_k3_pico_itx_is_read_from_its_tree() {
         let dtb = fixture("k3-pico-itx.dtb");
         let p = Platform::parse(&dtb, 0).unwrap();
@@ -928,6 +1055,7 @@ mod tests {
                 atu: region(0x8030_0000, 0x3f20),
                 config: region(0x11_0000_0000, 0x1_0000),
                 link: region(0x8290_0000, 0x1000),
+                control: 0xd428_29f0,
             }
         );
         assert_eq!((a.bus_first, a.bus_last), (0, 255));

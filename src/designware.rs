@@ -37,7 +37,7 @@ pub const REGION_CFG: usize = 1;
 const ENABLE_LOOKS: usize = 10_000;
 
 /// The root port's own configuration registers, in `dbi`.
-const COMMAND: usize = 0x04;
+pub const COMMAND: usize = 0x04;
 const COMMAND_MEMORY: u32 = 1 << 1;
 const COMMAND_BUS_MASTER: u32 = 1 << 2;
 const BUS_NUMBERS: usize = 0x18;
@@ -56,6 +56,19 @@ fn read(address: usize) -> u32 {
 fn write(address: usize, value: u32) {
     // SAFETY: as `read`.
     unsafe { core::ptr::write_volatile(address as *mut u32, value) }
+}
+
+/// The port's clock and reset register: its memory interfaces' clocks on (bits 1 and 2), and its register, slave and master
+/// interfaces out of reset (bits 3 to 5).
+const PORT_ON: u32 = 0b11_1110;
+
+/// Whether the port is on, so that its own registers answer. Reading them while it's off could hang the machine: U-Boot
+/// leaves the K3's port B unused.
+///
+/// # Safety
+/// `control` must be the port's clock and reset register, or memory standing in for it.
+pub unsafe fn port_on(control: usize) -> bool {
+    read(control) & PORT_ON == PORT_ON
 }
 
 /// Whether the link is up: both the physical and data-link layers.
@@ -90,8 +103,8 @@ pub unsafe fn outbound(atu: usize, region: usize, kind: u32, cpu: u64, target: u
 }
 
 /// Sets the root port up for one device below it: primary bus `bus`, secondary and subordinate `bus + 1`, and memory
-/// decoding and bus mastering on, so the device's DMA reaches memory. The secondary latency timer is kept, and the
-/// status register is written with zeros, which clears nothing.
+/// decoding on. Bus mastering goes off, so nothing below it reaches memory until `launch::Nvme::start_dma` (RFC-0040). The
+/// secondary latency timer is kept, and the status register is written with zeros, which clears nothing.
 ///
 /// # Safety
 /// `dbi` must be the root port's own register block, or memory standing in for it.
@@ -100,7 +113,15 @@ pub unsafe fn root_port(dbi: usize, bus: u32) {
     let numbers = read(dbi + BUS_NUMBERS);
     write(dbi + BUS_NUMBERS, numbers & 0xff00_0000 | below << 16 | below << 8 | bus & 0xff);
     let command = read(dbi + COMMAND) & 0xffff;
-    write(dbi + COMMAND, command | COMMAND_MEMORY | COMMAND_BUS_MASTER);
+    write(dbi + COMMAND, command & !COMMAND_BUS_MASTER | COMMAND_MEMORY);
+}
+
+/// Stops the root port passing on requests from below it, so no device there reaches memory.
+///
+/// # Safety
+/// As [`root_port`].
+pub unsafe fn stop_dma(dbi: usize) {
+    write(dbi + COMMAND, read(dbi + COMMAND) & 0xffff & !COMMAND_BUS_MASTER);
 }
 
 /// Opens the root port's memory window over bus addresses `[base, base + size)`, in its 1 MiB granules, so it forwards
@@ -130,6 +151,21 @@ mod tests {
 
     fn at(b: &mut [u32]) -> usize {
         b.as_mut_ptr() as usize
+    }
+
+    #[test]
+    fn a_port_is_on_only_with_every_clock_and_reset_set() {
+        let mut control = block(1);
+        for (value, on) in [(0x4000_0640, false), (0x0000_067e, true), (0x0000_067f, true)] {
+            control[0] = value;
+            // SAFETY: memory standing in for the register.
+            assert_eq!(unsafe { port_on(at(&mut control)) }, on, "{value:#x}");
+        }
+        for bit in 1..6 {
+            control[0] = PORT_ON & !(1 << bit);
+            // SAFETY: as above.
+            assert!(!unsafe { port_on(at(&mut control)) }, "bit {bit}");
+        }
     }
 
     #[test]
@@ -172,14 +208,18 @@ mod tests {
     }
 
     #[test]
-    fn the_root_port_gets_one_bus_below_it_and_forwards_dma() {
+    fn the_root_port_gets_one_bus_below_it_and_no_dma_yet() {
         let mut dbi = block(MEMORY_WINDOW / 4 + 1);
-        dbi[COMMAND / 4] = 0x0010_0000 | 1; // a capability-list status bit, and I/O decoding on
+        dbi[COMMAND / 4] = 0x0010_0000 | COMMAND_BUS_MASTER | 1; // a status bit, and as firmware leaves it
         dbi[BUS_NUMBERS / 4] = 0x4000_0000; // a latency timer, and no buses
         // SAFETY: memory standing in for the block.
         unsafe { root_port(at(&mut dbi), 0) };
         assert_eq!(dbi[BUS_NUMBERS / 4], 0x4001_0100);
-        assert_eq!(dbi[COMMAND / 4], 1 | COMMAND_MEMORY | COMMAND_BUS_MASTER, "status is written with zeros");
+        assert_eq!(dbi[COMMAND / 4], 1 | COMMAND_MEMORY, "status is written with zeros");
+        dbi[COMMAND / 4] |= 0x0010_0000 | COMMAND_BUS_MASTER;
+        // SAFETY: as above.
+        unsafe { stop_dma(at(&mut dbi)) };
+        assert_eq!(dbi[COMMAND / 4], 1 | COMMAND_MEMORY);
     }
 
     #[test]

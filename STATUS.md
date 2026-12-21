@@ -5,6 +5,14 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
+- **The disk's device is confined by the IOMMU (2026-12-20, [RFC-0040](../lantern-rfcs/rfcs/0040-iommu-confined-drivers.md)/[ADR-0045](../lantern-rfcs/adr/0045-iommu-confined-drivers.md)).** `src/iommu.rs`
+  builds, once, a three-level device directory whose only valid entry is the NVMe controller's, with one 2 MiB identity
+  window over its driver's DMA `Untyped`, and turns the IOMMU on before the driver starts. A machine whose IOMMU can't be
+  turned on is refused. On the K3, U-Boot's boot script (`lantern_iommu`, given in RFC-0040's step 0)
+  takes port A out of bypass before starting it; boot checks the bit and refuses the machine if it's set
+  (`IommuError::Bypassed`). Proved by `scripts/iommu-demo.sh` in QEMU (a hostile NVMe driver whose write is refused and
+  recorded, lands with the IOMMU off, and a machine whose IOMMU can't translate is refused), and on the board by the same
+  images and `board-run.sh`. The `iommu-probe` feature builds the step-by-step diagnosis that found the bypass bit's timing.
 - **LanternOS runs on the K3 Pico-ITX (2026-12-19, [RFC-0039](../lantern-rfcs/rfcs/0039-bring-up-on-the-k3-pico-itx.md)/[ADR-0044](../lantern-rfcs/adr/0044-bring-up-on-the-k3-pico-itx.md)).** It starts
   from the board's NVMe, and RFC-0032's proof passes there across a power cycle, run by `scripts/board-run.sh`. The system
   image states its RFC-0036 hardware tier and three software-only limits at boot, which the runner checks; `BOOT_WAIT` gives
