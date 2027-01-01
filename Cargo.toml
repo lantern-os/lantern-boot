@@ -60,6 +60,17 @@ name = "lantern-boot-iommu-demo"
 path = "src/iommu_demo/main.rs"
 
 [[bin]]
+# RFC-0041's step 1: a read-only look at the K3's security state. See src/k3_inventory/main.rs's module doc.
+name = "lantern-boot-k3-inventory"
+path = "src/k3_inventory/main.rs"
+
+[[bin]]
+# RFC-0041 step 4's proof, on the K3 only: a device's write over this image is refused by the IOPMP fence.
+# See src/fence_demo/main.rs's module doc.
+name = "lantern-boot-fence-demo"
+path = "src/fence_demo/main.rs"
+
+[[bin]]
 # RFC-0030's proof: a confined nursery builds, loses and reclaims child processes, more of them than any kernel pool
 # holds. See src/lifecycle_demo/loader.rs's module doc.
 name = "lantern-boot-lifecycle-demo"
@@ -106,6 +117,10 @@ audit-ring-test = []
 # `scripts/iommu-demo.sh` only: the demo leaves the IOMMU off, to show the attack would land (RFC-0040).
 iommu-off = []
 iommu-probe = []
+# `lantern-boot-k3-inventory` only: the second probe, whose writes a reset undoes (RFC-0041).
+inventory-writes = []
+# `lantern-boot-fence-demo` only: leaves the checkers off, to show the attack would land (RFC-0041).
+fence-off = []
 # `scripts/irq-demo.sh` only: the irq demo's spinner parks instead of spinning, so the kernel must idle (RFC-0027).
 irq-idle = []
 # `scripts/console-matrix.sh` only: lowers the system image's consent limit from 60 to 2 seconds (RFC-0028). It can only

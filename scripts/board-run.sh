@@ -120,16 +120,23 @@ expect() {
 # and the missing confinement not among its limits; otherwise it must be.
 check_tier() {
     grep -aqF 'system: hardware tier: ' "$WORK/out" || fail "didn't state its hardware tier"
-    local limits
+    local limits want=2
     limits=$(grep -acF 'system: software-only limit: ' "$WORK/out")
     if [ "$CONFINED" = 1 ]; then
         grep -aqF 'system: IOMMU on: the disk ' "$WORK/out" || fail "didn't say its disk is confined"
         grep -aqF 'no IOMMU confinement' "$WORK/out" && fail 'listed missing IOMMU confinement as a limit'
-        [ "$limits" = 2 ] || fail "want two software-only limits, got $limits"
     else
         grep -aqF 'no IOMMU confinement' "$WORK/out" || fail "didn't list missing IOMMU confinement as a limit"
-        [ "$limits" = 3 ] || fail "want three software-only limits, got $limits"
+        want=$((want + 1))
     fi
+    # The board is the K3, which must fence the devices LanternOS doesn't drive (RFC-0041); QEMU has no checkers.
+    if [ -z "${QEMU:-}" ]; then
+        grep -aqF 'system: devices fenced: ' "$WORK/out" || fail "didn't fence the devices it doesn't drive"
+    else
+        grep -aqF 'software-only limit: no fence' "$WORK/out" || fail "didn't list the missing fence as a limit"
+        want=$((want + 1))
+    fi
+    [ "$limits" = "$want" ] || fail "want $want software-only limits, got $limits"
 }
 
 PROMPT='allow? [y]es once, [a]lways, [n]o, n[e]ver >'
