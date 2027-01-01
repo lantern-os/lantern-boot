@@ -101,6 +101,13 @@ impl Tables {
         Self { pages: [Page([0; PAGE / 8]); TABLE_PAGES], commands: Page([0; PAGE / 8]), faults: Page([0; PAGE / 8]) }
     }
 
+    /// The two parts of this structure, at `at`, as `(address, size)`: what the IOMMU only reads, and what it writes.
+    #[allow(dead_code)] // only images that fence devices ask
+    pub const fn parts(at: u64) -> [(u64, u64); 2] {
+        let read = core::mem::offset_of!(Self, faults) as u64;
+        [(at, read), (at + read, core::mem::size_of::<Self>() as u64 - read)]
+    }
+
     /// Writes the tables for `windows`, for an IOMMU that will find this structure at physical address `at`. Every device
     /// not in `windows` has no valid context.
     pub fn build(&mut self, at: u64, windows: &[Window], extended: bool) -> Result<(), IommuError> {

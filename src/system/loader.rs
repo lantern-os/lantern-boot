@@ -447,6 +447,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
     }
     let driver_dma = slot(&mut next_slot);
     let disk_memory = launch::dma_untyped(state, root, untyped_cptr, driver_dma, DMA_BYTES);
+    let fenced = fence_devices(disk, disk_memory);
     let disk_confined = confine_disk(disk, disk_memory);
     // The binder's endpoint: the shell's control badge, the launcher's registration badge, and one per app slot.
     let binder_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
@@ -866,7 +867,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
         state.kernel_page_tables.in_use()
     );
     let unconfined = [("disk", !disk_confined), ("random-number-generator", rng_device.is_some()), ("network-card", net_device.is_some())];
-    state_hardware_tier(&unconfined);
+    state_hardware_tier(&unconfined, fenced);
     crate::println!("system: starting the shell; from here on, only the shell writes to this console");
     // SAFETY: called once, after every program's capabilities, address space and context were populated above.
     unsafe { lantern_kernel::enter_first_thread(shell.tcb) }
@@ -874,6 +875,42 @@ pub unsafe fn run(mem_end: usize) -> ! {
 
 /// Everything the IOMMU reads: written once, by [`confine_disk`].
 static mut IOMMU_TABLES: crate::iommu::Tables = crate::iommu::Tables::new();
+
+/// Where the K3's checkers send what they refuse: nothing reads or writes it.
+#[repr(C, align(4096))]
+struct Sink(#[allow(dead_code)] [u8; 4096]);
+static mut SINK: Sink = Sink([0; 4096]);
+
+/// RFC-0041 step 4: on a K3, every device but the disk loses its access to LanternOS's memory and to other devices'
+/// registers until the next reset, and the disk's PCIe path reaches only the 2 MiB at `memory` and the IOMMU's tables. Whether the devices are
+/// fenced: no other machine has the checkers. A K3 that can't be fenced is refused.
+fn fence_devices(disk: Disk, memory: usize) -> bool {
+    use crate::iopmp::{self, Access, Range};
+    if !crate::platform::get().k3 {
+        return false;
+    }
+    let tables = core::ptr::addr_of!(IOMMU_TABLES) as u64;
+    let [(read, read_size), (faults, faults_size)] = crate::iommu::Tables::parts(tables);
+    let ranges = [
+        Range { base: read, size: read_size, access: Access::Read },
+        Range { base: faults, size: faults_size, access: Access::ReadWrite },
+        Range { base: memory as u64, size: DMA_BYTES as u64, access: Access::ReadWrite },
+    ];
+    // Without an NVMe disk, nothing on the path needs the third.
+    let ranges = if matches!(disk, Disk::Nvme(_)) { &ranges[..] } else { &ranges[..2] };
+    let sink = core::ptr::addr_of!(SINK) as usize;
+    lantern_hal::riscv64_flush_for_dma(sink, core::mem::size_of::<Sink>());
+    // SAFETY: a K3, in boot's identity-reachable S-mode; only this function, called once, uses these registers, and no
+    // program is given them.
+    let mut bus = unsafe { iopmp::Mmio::new() };
+    let fenced = iopmp::start_hsdma(&mut bus)
+        .and_then(|()| iopmp::enable(&mut bus, &iopmp::CHECKERS, ranges, sink as u64, |_| {}));
+    if let Err(why) = fenced {
+        panic!("this machine's IOPMP checkers can't be set, so its devices can't be fenced (RFC-0041): {why:?}");
+    }
+    crate::println!("system: devices fenced: those LanternOS doesn't drive can't reach its memory until the next reset");
+    true
+}
 
 /// RFC-0040: turns the machine's IOMMU on, if it has one, with one window: the disk's controller reaches its driver's DMA
 /// memory, the 2 MiB at `memory`, and nothing else. Then lets the controller use memory. Whether the disk is confined. A
@@ -913,12 +950,13 @@ fn confine_disk(disk: Disk, memory: usize) -> bool {
 }
 
 /// RFC-0039 §7: which of RFC-0036's two hardware tiers this machine meets, and what stays protected by software alone.
-/// `devices` are those LanternOS might drive, and whether each is in use without an IOMMU's confinement (RFC-0040).
+/// `devices` are those LanternOS might drive, and whether each is in use without an IOMMU's confinement (RFC-0040);
+/// `fenced`, whether the rest are kept from memory (RFC-0041).
 ///
 /// Getting here at all is meeting the first tier. The second can't be met yet on any machine: it needs a trusted entropy
 /// source and a root of trust, and LanternOS drives neither, whatever the device tree lists. When a stream of RFC-0036
 /// closes one, its line here must become a check of the machine.
-fn state_hardware_tier(devices: &[(&str, bool); 3]) {
+fn state_hardware_tier(devices: &[(&str, bool); 3], fenced: bool) {
     crate::println!("system: hardware tier: runs LanternOS; doesn't meet Phase 4's security requirements (RFC-0036)");
     let unconfined = |i: usize| devices.get(i).filter(|(_, unconfined)| *unconfined).map_or("", |(name, _)| *name);
     if crate::platform::get().iommu.is_none() {
@@ -931,6 +969,9 @@ fn state_hardware_tier(devices: &[(&str, bool); 3]) {
             unconfined(1),
             unconfined(2)
         );
+    }
+    if !fenced {
+        crate::println!("system: software-only limit: no fence: a device LanternOS doesn't drive can reach all memory");
     }
     crate::println!("system: software-only limit: no trusted hardware entropy");
     crate::println!("system: software-only limit: no hardware root of trust: keys are software-held, logs and disk can be rolled back, boot isn't verified");

@@ -5,6 +5,13 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
+- **The K3's other devices are fenced off (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 4, a Draft).** `src/iopmp.rs` programs
+  eight of the K3's nine IOPMP checkers and locks them until a reset, before any program runs: devices LanternOS doesn't
+  drive can't reach its memory, the disk's PCIe path reaches only its driver's window and the IOMMU's tables (read-only),
+  and the real-time cores keep only their own memory. A K3 that can't be fenced is refused. Proved on the board by
+  `lantern-boot-fence-demo` (a device's write over boot's image lands with the `fence-off` feature, and is refused and
+  recorded without it) and by `board-run.sh`. Host tests run it against a simulated checker; QEMU has none, and the system
+  image lists that as a software-only limit.
 - **The disk's device is confined by the IOMMU (2026-12-20, [RFC-0040](../lantern-rfcs/rfcs/0040-iommu-confined-drivers.md)/[ADR-0045](../lantern-rfcs/adr/0045-iommu-confined-drivers.md)).** `src/iommu.rs`
   builds, once, a three-level device directory whose only valid entry is the NVMe controller's, with one 2 MiB identity
   window over its driver's DMA `Untyped`, and turns the IOMMU on before the driver starts. A machine whose IOMMU can't be

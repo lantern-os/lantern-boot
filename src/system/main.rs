@@ -9,6 +9,8 @@
 mod designware;
 #[path = "../iommu.rs"]
 mod iommu;
+#[path = "../iopmp.rs"]
+mod iopmp;
 #[path = "../elf.rs"]
 mod elf;
 

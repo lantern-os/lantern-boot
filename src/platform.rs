@@ -215,6 +215,8 @@ pub struct Platform {
     pci: [Option<PciHost>; MAX_PCI],
     pci_n: usize,
     pub iommu: Option<Iommu>,
+    /// The machine is built on a SpacemiT K3, whose IOPMP checkers ([`crate::iopmp`]) the tree doesn't list.
+    pub k3: bool,
 }
 
 /// The compatible strings of UARTs this console drives: all 16550 register layouts.
@@ -322,6 +324,7 @@ impl Platform {
             pci: [None; MAX_PCI],
             pci_n: 0,
             iommu: None,
+            k3: fdt.find(b"/")?.map_or(Ok(false), |root| root.is_compatible(b"spacemit,k3"))?,
         };
         platform.memory(&fdt)?;
         platform.devices(&fdt, intc_phandle)?;
@@ -1035,6 +1038,7 @@ mod tests {
         let dtb = fixture("k3-pico-itx.dtb");
         let p = Platform::parse(&dtb, 0).unwrap();
         assert_eq!(p.timebase_hz, 24_000_000);
+        assert!(p.k3 && !Platform::parse(&fixture("qemu-virt-iommu.dtb"), 0).unwrap().k3);
         // The K3's SoC bus doesn't snoop, and its cores have what keeps DMA coherent anyway.
         assert!(p.dma_noncoherent && p.svpbmt && p.zicbom);
         assert_eq!(p.cbom_block, 64);
