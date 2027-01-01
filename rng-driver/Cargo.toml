@@ -2,22 +2,39 @@
 name = "lantern-rng-driver"
 version = "0.0.0"
 edition = "2021"
-description = "RFC-0035's virtio-rng driver: random bytes from the device, served to one client, the wallet. Confined; trusted with memory until there's an IOMMU, as every DMA driver is."
+description = "The system's randomness (RFC-0035, RFC-0041): a health-tested generator seeded from hardware, timing jitter and a kept seed, over a virtio-rng device or the SpacemiT K3's generator. Confined; serves one client, the wallet."
 license = "MIT OR Apache-2.0"
 publish = false
+
+[lib]
+name = "lantern_rng"
+path = "src/lib.rs"
 
 [[bin]]
 name = "lantern-rng-driver"
 path = "src/main.rs"
+# Bare-metal riscv64 only: there is no `test` crate for this target.
+test = false
+
+[[bin]]
+name = "lantern-k3-rng"
+path = "src/k3.rs"
+test = false
 
 [dependencies]
 # Local paths in this monorepo; rewrite to `git = "https://github.com/lantern-os/lantern-abi"` when pushing lantern-boot
 # standalone.
 lantern-abi = { git = "https://github.com/lantern-os/lantern-abi", branch = "main", features = ["rt"] }
 lantern-virtio = { path = "../virtio" }
+# Reviewed implementations, already in the system through lantern-crypto (ADR-0011).
+blake3 = { version = "1", default-features = false, features = ["zeroize"] }
+chacha20 = { version = "0.9", default-features = false, features = ["zeroize"] }
+zeroize = { version = "1", default-features = false }
 
 [profile.dev]
 panic = "abort"
 
 [profile.release]
+# The system image embeds this program: no symbols in it.
+strip = true
 panic = "abort"

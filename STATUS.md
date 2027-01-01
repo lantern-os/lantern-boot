@@ -5,6 +5,14 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
+- **Randomness no longer trusts one source (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 2, a Draft).** `rng-driver/`
+  is now a ChaCha20 generator keyed by BLAKE3 over the hardware's bytes, timing jitter that boot samples (`src/jitter.rs`),
+  and a seed on the disk's new seed partition, replaced at each start before anything is served. SP 800-90B's two health
+  tests run at start-up and on every request; a failure stops it for good. Two programs share it: `lantern-rng-driver` for
+  virtio-rng, and `lantern-k3-rng` for the K3's generator, which boot starts only behind the fence. The shell's
+  `randomness` shows its state. Proved in QEMU by `scripts/net-matrix.sh`; and on the board by
+  `board-run.sh`, where the wallet made its root from it. The board has no network driver, so no session has run there.
+  The programs the system image embeds are now stripped, which keeps it inside its 4 MiB.
 - **The K3's other devices are fenced off (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 4, a Draft).** `src/iopmp.rs` programs
   eight of the K3's nine IOPMP checkers and locks them until a reset, before any program runs: devices LanternOS doesn't
   drive can't reach its memory, the disk's PCIe path reaches only its driver's window and the IOMMU's tables (read-only),

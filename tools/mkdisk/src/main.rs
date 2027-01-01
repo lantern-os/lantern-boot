@@ -17,6 +17,8 @@
 //!   ([RFC-0035](../../../../lantern-rfcs/rfcs/0035-pairwise-network-identities.md));
 //! - the **audit archive**, 18 MiB, zeroed: 64 empty slots for the archiver
 //!   ([RFC-0038](../../../../lantern-rfcs/rfcs/0038-signed-models-and-kept-audit-history.md));
+//! - the **random-number driver's** seed, 1 MiB, zeroed, and replaced at every start
+//!   ([RFC-0041](../../../../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md));
 //! - with `--model` ([RFC-0034](../../../../lantern-rfcs/rfcs/0034-local-inference-and-a-file-assistant.md)), the
 //!   **model**, 32 MiB: a signed model package from `lantern-mkmodel` (RFC-0038), which the inference service checks against
 //!   the system's trusted publishers before using it. A disk is 128 MiB unless `--size-mib` says otherwise.
@@ -47,6 +49,7 @@ const MODELS_SECTORS: u64 = 32 * ALIGN;
 const WALLET_SECTORS: u64 = ALIGN;
 /// RFC-0038's audit archive: 64 slots, each a sealed audit sector.
 const ARCHIVE_SECTORS: u64 = lantern_abi::archive::PARTITION_SECTORS;
+const SEED_SECTORS: u64 = ALIGN;
 /// Each package must fit, with its length, in the 2 MiB a reader keeps it in (`lantern_abi::launcher::SET_STRIDE`).
 const PACKAGE_MAX: usize = lantern_abi::launcher::SET_STRIDE - lantern_abi::launcher::SET_HEADER;
 
@@ -62,17 +65,18 @@ fn main() -> ExitCode {
 
 fn run() -> Result<(), String> {
     let usage = "lantern-mkdisk --out <disk.img> [--size-mib <n>] --package <a.lpkg> [--package <b.lpkg> ...] \
-                 [--bootable --loader <BOOTRISCV64.EFI> --boot-image <lantern-boot-system>] [--model <m.lmod>] [--no-archive] [--update]";
+                 [--bootable --loader <BOOTRISCV64.EFI> --boot-image <lantern-boot-system>] [--model <m.lmod>] [--no-archive] [--no-seed] [--update]";
     let (mut out, mut size_mib, mut paths, mut bootable, mut loader, mut boot_image) = (None, None, Vec::new(), false, None, None);
     let mut model = None;
-    let mut no_archive = false;
+    let (mut no_archive, mut no_seed) = (false, false);
     let mut update = false;
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
-        if flag == "--bootable" || flag == "--update" || flag == "--no-archive" {
+        if ["--bootable", "--update", "--no-archive", "--no-seed"].contains(&flag.as_str()) {
             bootable |= flag == "--bootable";
             update |= flag == "--update";
             no_archive |= flag == "--no-archive";
+            no_seed |= flag == "--no-seed";
             continue;
         }
         let value = args.next().ok_or(usage)?;
@@ -119,6 +123,11 @@ fn run() -> Result<(), String> {
     // RFC-0038's archive; `--no-archive` leaves it out, as a disk made before it has none.
     if !no_archive {
         partitions.push((gpt::ARCHIVE_TYPE, archive, "lantern-archive"));
+    }
+    // RFC-0041's kept seed; `--no-seed` leaves it out, as a disk made before it has none.
+    if !no_seed {
+        let seed = Extent { first: archive.first + archive.sectors, sectors: SEED_SECTORS };
+        partitions.push((gpt::SEED_TYPE, seed, "lantern-seed"));
     }
     if model.is_some() {
         partitions.push((gpt::MODELS_TYPE, models, "lantern-models"));

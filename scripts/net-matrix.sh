@@ -10,6 +10,9 @@
 #   - a peer the person declines is never contacted;
 #   - a peer that answers with a forged handshake is refused, and the app learns only that;
 #   - without network devices, the wallet refuses, and nothing else changes;
+#   - the generator behind it (RFC-0041): a device that only returns zeros is refused, and said so; one that replays the
+#     same bytes on two new disks still gives two different identities; the seed kept on the disk changes every start; and
+#     a disk with no partition for it still works;
 #   - a sealed root that's been changed on the disk, or a sector the wallet doesn't recognise, isn't used or overwritten.
 set -u
 cd "$(dirname "$0")/.." || exit 2
@@ -34,6 +37,8 @@ DISK="$WORK/disk.img"
 LOG="$WORK/peers.log"
 # `lantern-mkdisk`'s layout without a model or an EFI partition: the wallet's partition's first sector.
 WALLET_SECTOR=106496
+# The kept seed's (RFC-0041): after the wallet's 1 MiB and the archive's 18.
+SEED_SECTOR=145408
 
 failures=0
 fail() {
@@ -67,12 +72,14 @@ peers() {
     done
 }
 
-# boot [no-net]: starts the system on $DISK, a new one unless KEEP is set.
+# boot [no-net]: starts the system on $DISK, a new one unless KEEP is set. RNG_FILE replaces what the random-number device
+# reads, and NO_SEED leaves out the kept seed's partition.
 boot() {
     if [ -z "${KEEP:-}" ]; then
-        "$MKDISK" --out "$DISK" --package assets/greeter.lpkg >/dev/null || exit 2
+        "$MKDISK" --out "$DISK" --package assets/greeter.lpkg ${NO_SEED:+--no-seed} >/dev/null || exit 2
     fi
     local devices=(-device virtio-rng-device -netdev user,id=net -device virtio-net-device,netdev=net)
+    [ -n "${RNG_FILE:-}" ] && devices=(-object "rng-random,filename=$RNG_FILE,id=source" -device virtio-rng-device,rng=source "${devices[@]:2}")
     [ "${1:-}" = no-net ] && devices=()
     rm -f "$WORK/in"
     mkfifo "$WORK/in"
@@ -190,6 +197,57 @@ greet y y
 expect "$FAILED"
 [ "$(wc -l <"$LOG")" = "$before" ] || fail 'a peer heard something'
 type_line identities && expect '  none presented yet'
+stop
+ok
+
+seed() {
+    dd if="$DISK" bs=512 skip="$SEED_SECTOR" count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n'
+}
+
+case_ 'a generator that only returns zeros is refused, and nothing is served'
+before=$(wc -l <"$LOG")
+RNG_FILE=/dev/zero boot
+expect 'lantern: a system service stopped with an error.'
+type_line randomness && expect '  failed at step 33, and refusing every request'
+greet y y
+expect "$FAILED"
+[ "$(wc -l <"$LOG")" = "$before" ] || fail 'a peer saw an identity'
+[ -z "$(seed | tr -d 0)" ] || fail 'it replaced the kept seed'
+stop
+ok
+
+case_ 'a generator that replays itself still gives new identities'
+head -c 1048576 /dev/urandom >"$WORK/replayed"
+RNG_FILE=$WORK/replayed boot
+greet y y
+expect "$DONE"
+first=$(key alice.test)
+stop
+RNG_FILE=$WORK/replayed boot
+greet y y
+expect "$DONE"
+[ "$(key alice.test)" != "$first" ] || fail 'two new disks got the same identity'
+stop
+ok
+
+case_ 'the kept seed changes at every start, and a disk without one works'
+boot
+greet y y
+expect "$DONE"
+stop
+first=$(seed)
+[ -n "$(echo "$first" | tr -d 0)" ] || fail 'no seed was kept'
+KEEP=1 boot
+greet y y
+expect "$DONE"
+type_line randomness && expect 'health tests; a seed kept on the disk, replaced at this start; '
+grep -aq 'this start; 0 outputs given' "$WORK/out" && fail 'the sessions used no randomness'
+stop
+[ "$(seed)" != "$first" ] || fail 'the same seed was left for the next start'
+NO_SEED=1 boot
+greet y y
+expect "$DONE"
+type_line randomness && expect 'no seed: this disk has no place for one'
 stop
 ok
 

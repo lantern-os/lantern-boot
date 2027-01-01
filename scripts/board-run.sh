@@ -14,6 +14,7 @@
 # Cases:
 #   first boot   the console comes up; `run confined-fs-probe`, answered "always", finishes; a file is written
 #   both         it states its RFC-0036 hardware tier and software-only limits (RFC-0039 §7)
+#   both         `randomness` says the generator works (RFC-0041), or in QEMU, where the runner gives it none, that there is none
 #   reboot       after a power cycle, the probe runs again without asking, and the file reads back
 #
 # Exits nonzero on any mismatch.
@@ -139,6 +140,16 @@ check_tier() {
     [ "$limits" = "$want" ] || fail "want $want software-only limits, got $limits"
 }
 
+# check_randomness: the K3's generator passed its health tests, and replaced the seed kept on the disk.
+check_randomness() {
+    type_line randomness
+    if [ -z "${QEMU:-}" ]; then
+        expect 'passed their health tests; a seed kept on the disk, replaced at this start; ' 30
+    else
+        expect '  none: this machine has no generator' 30
+    fi
+}
+
 PROMPT='allow? [y]es once, [a]lways, [n]o, n[e]ver >'
 DONE='lantern: "confined-fs-probe" finished.'
 TEXT='kept across a power cycle'
@@ -149,6 +160,7 @@ expect 'Type help for commands.' "$BOOT_WAIT" && {
     type_line 'run confined-fs-probe'
     expect "$PROMPT" 60 && type_line a && expect "$DONE" 60
     type_line "write 1 $TEXT" && expect 'written, as you.' 30
+    check_randomness
 }
 grep -aq PANIC "$WORK/out" && fail 'a panic'
 check_tier
@@ -163,6 +175,7 @@ expect 'Type help for commands.' "$BOOT_WAIT" && {
     type_line 'run confined-fs-probe'
     expect "$DONE" 60
     type_line 'read 1' && expect "  $TEXT" 30
+    check_randomness
 }
 grep -aqF "$PROMPT" "$WORK/out" && fail 'asked again: the decision was lost'
 grep -aq PANIC "$WORK/out" && fail 'a panic'

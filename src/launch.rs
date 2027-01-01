@@ -998,6 +998,22 @@ pub fn dma_untyped(state: &mut KernelState, root: TcbId, untyped_cptr: CPtr, des
     copy.bump(1, 1).expect("an Untyped just carved from memory is empty")
 }
 
+/// One page holding `bytes`, mapped read/write at `vaddr` in `vspace`. Nobody gets a capability to it, and root drops its
+/// own, so it's that program's alone.
+#[allow(dead_code)]
+pub fn map_page(state: &mut KernelState, root: TcbId, untyped_cptr: CPtr, bytes: &[u8], vspace: CPtr, vaddr: usize, next_slot: &mut CPtr) {
+    assert!(bytes.len() <= lantern_hal::RISCV64_PAGE_SIZE);
+    let frame_cptr = *next_slot;
+    let Capability::Frame { id, .. } = retype_frame(state, root, untyped_cptr, ObjectType::FrameSmall, frame_cptr) else {
+        panic!("expected a Frame capability");
+    };
+    let paddr = state.frames.get(id.0 as usize).unwrap().paddr;
+    // SAFETY: a page just retyped and zeroed, the launcher's alone, reached physically here; the bytes fit it (asserted).
+    unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), paddr as *mut u8, bytes.len()) };
+    map(state, root, frame_cptr, vspace, vaddr, PERM_R | PERM_W | PERM_U);
+    delete(state, root, frame_cptr);
+}
+
 /// [RFC-0029](../../lantern-rfcs/rfcs/0029-a-confined-launcher.md)'s package-set format: each of `entries` in its own
 /// fresh `FrameMega`, its length (8 bytes, little-endian) then its bytes, mapped **read-only** at `vaddr + i × 2 MiB` in
 /// each of `vspaces`, at most two (a Frame's mapping limit). Nobody gets a capability to the Frames, and root drops its

@@ -20,4 +20,6 @@ lantern-filesystem = { git = "https://github.com/lantern-os/lantern-filesystem",
 panic = "abort"
 
 [profile.release]
+# The system image embeds this program: no symbols in it.
+strip = true
 panic = "abort"
