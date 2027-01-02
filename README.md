@@ -32,8 +32,12 @@ qemu-system-riscv64 -machine virt,acpi=off -m 256M -nographic \
   -device virtio-rng-device -netdev user,id=net -device virtio-net-device,netdev=net
 ```
 
-The last line gives LanternOS randomness and a network card. Without it, everything else works, and the wallet refuses
-every network identity.
+The last line gives LanternOS randomness and a network card. It needs the randomness: on its first start, each machine makes
+the seed all its keys come from ([RFC-0041](https://github.com/lantern-os/lantern-rfcs/blob/main/rfcs/0041-root-of-trust-on-the-k3.md)), and without one it has no
+keys, so no app can save a file. Without the network card, only network identities are refused.
+
+**Copy `lantern.img` before its first start, never after:** a copy made later has the same keys. A disk made before RFC-0041
+has no place for a seed, and must be made again.
 
 At the console, `help` lists the commands. `apps` lists the apps on the disk, and `run confined-fs-probe` starts one: it
 asks for what it needs, and you decide. What it writes, and what you decide, stays on `lantern.img` across reboots.

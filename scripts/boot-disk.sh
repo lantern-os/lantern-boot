@@ -52,7 +52,7 @@ boot() {
     qemu-system-riscv64 -machine "${MACHINE:-virt}",acpi=off ${SMP:+-smp "$SMP"} ${CPU:+-cpu "$CPU"} -m 256M -nographic \
         -drive "if=pflash,unit=0,format=raw,readonly=on,file=$CODE" -drive "if=pflash,unit=1,format=raw,file=$WORK/vars.fd" \
         "${IOMMU_START[@]}" -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$WORK/disk.img,id=disk" \
-        $(disk_device) <"$WORK/in" >"$WORK/out" 2>&1 &
+        $(disk_device) -device virtio-rng-device <"$WORK/in" >"$WORK/out" 2>&1 &
     QEMU_PID=$!
     exec 3>"$WORK/in"
 }

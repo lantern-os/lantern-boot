@@ -6,9 +6,15 @@ description = "A minimal standalone riscv64 ELF binary running a real, confined 
 license = "MIT OR Apache-2.0"
 publish = false
 
+[lib]
+name = "lantern_keystore_service"
+path = "src/lib.rs"
+
 [[bin]]
 name = "lantern-keystore-service"
 path = "src/main.rs"
+# Bare-metal riscv64 only: there is no `test` crate for this target.
+test = false
 
 [dependencies]
 lantern-abi = { git = "https://github.com/lantern-os/lantern-abi", branch = "main", features = ["rt"] }

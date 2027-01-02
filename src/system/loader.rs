@@ -179,6 +179,7 @@ const R_VOLUME_VADDR: usize = 0x9700_1000;
 /// `lantern_abi::net::random_badge`.
 const RNG_WALLET_BADGE: u64 = 1;
 const RNG_READER_BADGE: u64 = 2;
+const RNG_KEYSTORE_BADGE: u64 = 3;
 /// The K3's random-number block's page, which holds nothing else boot knows of.
 const K3_RNG_PAGE: usize = 0xf070_3000;
 const VIRTIO_NET: u32 = 1;
@@ -244,6 +245,12 @@ const ARCHIVER_KEYSTORE_BADGE: u64 = launch::GRANTER_BADGE - 2;
 const ARCHIVER_READER_BADGE: u64 = 1;
 const VOLUME_BADGE_ARCHIVE: u64 = 7;
 const VOLUME_BADGE_SEED: u64 = 8;
+const VOLUME_BADGE_KEYSTORE: u64 = 9;
+/// `keystore-service/src/main.rs`'s, for its machine seed (RFC-0041).
+const KEYSTORE_VOLUME: CPtr = 6;
+const KEYSTORE_RNG: CPtr = 7;
+const KEYSTORE_FAILURE: CPtr = 8;
+const KEYSTORE_VOLUME_VADDR: usize = 0x9001_0000;
 /// The keystore's channel for the archiver, after the wallet's; and the shell's slot for reading the archive.
 const KEYSTORE_ARCHIVER_CHANNEL: usize = APP_SLOTS + 2;
 const SHELL_ARCHIVE_READER_CPTR: CPtr = 14;
@@ -424,6 +431,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
     let rng_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
     let rng_for_wallet = mint(state, &mut next_slot, rng_endpoint, Rights::WRITE, RNG_WALLET_BADGE);
     let rng_reader = mint(state, &mut next_slot, rng_endpoint, Rights::WRITE, RNG_READER_BADGE);
+    let rng_for_keystore = mint(state, &mut next_slot, rng_endpoint, Rights::WRITE, RNG_KEYSTORE_BADGE);
     let net_driver_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
     let net_driver_for_net = mint(state, &mut next_slot, net_driver_endpoint, Rights::WRITE, 1);
     let net_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
@@ -445,6 +453,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
     // on the volume, the policy store and the keystore.
     let volume_archive = mint(state, &mut next_slot, volume_endpoint, Rights::WRITE, VOLUME_BADGE_ARCHIVE);
     let volume_seed = mint(state, &mut next_slot, volume_endpoint, Rights::WRITE, VOLUME_BADGE_SEED);
+    let volume_keystore = mint(state, &mut next_slot, volume_endpoint, Rights::WRITE, VOLUME_BADGE_KEYSTORE);
     let archiver_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
     let archiver_wake = mint(state, &mut next_slot, archiver_endpoint, Rights::WRITE, ARCHIVER_WAKE_BADGE);
     let archiver_reader = mint(state, &mut next_slot, archiver_endpoint, Rights::WRITE, ARCHIVER_READER_BADGE);
@@ -625,7 +634,13 @@ pub unsafe fn run(mem_end: usize) -> ! {
         ProgramSpec {
             elf_bytes: KEYSTORE_SERVICE_ELF,
             arg0: ARG0_KEYSTORE_SYSTEM | launch::BINDER_LAUNCHED | launch::AUDITED,
-            grants: &[(endpoint, KEYSTORE_ENDPOINT_CPTR), (keystore_writer, launch::SERVICE_AUDIT_CPTR)],
+            grants: &[
+                (endpoint, KEYSTORE_ENDPOINT_CPTR),
+                (keystore_writer, launch::SERVICE_AUDIT_CPTR),
+                (volume_keystore, KEYSTORE_VOLUME),
+                (rng_for_keystore, KEYSTORE_RNG),
+                (system_failed_bit, KEYSTORE_FAILURE),
+            ],
             self_cnode_dest: Some(KEYSTORE_SELF_CNODE_CPTR),
             heap_megapages: 0,
             arena: None,
@@ -852,6 +867,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
         (wallet.vspace_cptr, W_VOLUME_VADDR, VOLUME_BADGE_WALLET),
         (archiver.vspace_cptr, A_VOLUME_VADDR, VOLUME_BADGE_ARCHIVE),
         (rng_driver.vspace_cptr, R_VOLUME_VADDR, VOLUME_BADGE_SEED),
+        (keystore.vspace_cptr, KEYSTORE_VOLUME_VADDR, VOLUME_BADGE_KEYSTORE),
     ] {
         let at = VOLUME_CLIENT_VADDR + (badge as usize - 1) * CHANNEL_STRIDE;
         share(state, volume.vspace_cptr, at, client, vaddr);

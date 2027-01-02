@@ -83,7 +83,7 @@ boot() {
     rm -f "$WORK/in"
     mkfifo "$WORK/in"
     qemu-system-riscv64 -machine "${MACHINE:-virt}" ${SMP:+-smp "$SMP"} ${CPU:+-cpu "$CPU"} -bios default -nographic -m 256M \
-        -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$DISK,id=disk" $(disk_device) \
+        -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$DISK,id=disk" $(disk_device) -device virtio-rng-device \
         -kernel "$TARGET/lantern-boot-system" <"$WORK/in" >"$OUT" 2>&1 &
     QEMU_PID=$!
     exec 3>"$WORK/in"
@@ -139,16 +139,27 @@ type_line() {
     printf '%s\r' "$1" >&3
 }
 
-# events: this image's audit events, as EVENT or EVENT:REASON, for the last boot only.
+# The wallet's use of its own key (the keystore's key 2) to seal its root on a new disk, or unseal it after: once a boot,
+# whenever the wallet gets to it, which can fall between any of an app's events.
+WALLET_USE='$3 == "USING" && $5 == "interface=1" && $7 == "object=2"'
+
+# events: this image's audit events, as EVENT or EVENT:REASON, for the last boot only, without the wallet's use.
 events() {
-    "$DUMP" "$(policy_image)" | awk '/^record/ { if ($3 == "BOOT") { s = "" } s = s (s == "" ? "" : " ") $3 ($4 == "-" ? "" : ":" $4) } END { print s }'
+    "$DUMP" "$(policy_image)" | awk '/^record/ { if ($3 == "BOOT") { s = "" } if ('"$WALLET_USE"') { next } s = s (s == "" ? "" : " ") $3 ($4 == "-" ? "" : ":" $4) } END { print s }'
 }
 
-# audit_is <events>: this boot's events must be exactly these.
+# wallet_uses: how often the wallet used its key this boot.
+wallet_uses() {
+    "$DUMP" "$(policy_image)" | awk '/^record/ { if ($3 == "BOOT") { n = 0 } if ('"$WALLET_USE"') { n++ } } END { print n + 0 }'
+}
+
+# audit_is <events>: this boot's events must be exactly these, and one use of the wallet's key.
 audit_is() {
     local got
     got=$(events)
     [ "$got" = "$1" ] || fail "audit: want \"$1\", got \"$got\""
+    got=$(wallet_uses)
+    [ "$got" = 1 ] || fail "want one use of the wallet's key, got $got"
 }
 
 # store_seqs: each image slot's sequence number on the disk, or "-" for one that isn't an image.
