@@ -9,7 +9,8 @@
 //!    fetch, and jumps to the image's entry with `a0` = hart and `a1` = device tree: what OpenSBI's jump firmware gives the
 //!    kernel. The kernel can't tell the difference.
 //!
-//! **It verifies nothing**: secure boot is Phase 4 (RFC-0023's checklist). It says what failed on the firmware's console,
+//! **It verifies nothing**: secure boot is Phase 4 (RFC-0023's checklist). It measures the image, for the system to show
+//! (RFC-0041 step 5). It says what failed on the firmware's console,
 //! and returns to the firmware, before it has left UEFI; after that, nothing can fail.
 
 #![no_std]
@@ -19,7 +20,7 @@ use core::ffi::c_void;
 
 use lantern_efi_loader::{
     aligned_base, device_tree_size, lowest_fit, place, plan, reserved_ranges, HANDOFF_MAGIC, KERNEL_ALIGN, KERNEL_BASE,
-    KERNEL_SIZE, MAX_RESERVED,
+    KERNEL_SIZE, MAX_RESERVED, measure,
 };
 use r_efi::efi;
 use r_efi::protocols::{file, loaded_image, simple_file_system};
@@ -264,6 +265,7 @@ fn boot(firmware: &Firmware) -> Result<Never, &'static str> {
     }
     // SAFETY: a page just allocated to the loader, page-aligned, so aligned for `u64`.
     let table = unsafe { &mut *(table_at as *mut [u64; 512]) };
+    measure(elf, table);
     firmware.say(SAY[core::hint::black_box(SAY_STARTING)]);
     firmware.exit(table)?;
     // SAFETY: UEFI is gone and nothing else runs. Interrupts are masked and paging turned off before the jump, so the

@@ -998,10 +998,11 @@ pub fn dma_untyped(state: &mut KernelState, root: TcbId, untyped_cptr: CPtr, des
     copy.bump(1, 1).expect("an Untyped just carved from memory is empty")
 }
 
-/// One page holding `bytes`, mapped read/write at `vaddr` in `vspace`. Nobody gets a capability to it, and root drops its
+/// One page holding `bytes`, mapped with `perms` at `vaddr` in `vspace`. Nobody gets a capability to it, and root drops its
 /// own, so it's that program's alone.
 #[allow(dead_code)]
-pub fn map_page(state: &mut KernelState, root: TcbId, untyped_cptr: CPtr, bytes: &[u8], vspace: CPtr, vaddr: usize, next_slot: &mut CPtr) {
+#[allow(clippy::too_many_arguments)]
+pub fn map_page(state: &mut KernelState, root: TcbId, untyped_cptr: CPtr, bytes: &[u8], vspace: CPtr, vaddr: usize, perms: usize, next_slot: &mut CPtr) {
     assert!(bytes.len() <= lantern_hal::RISCV64_PAGE_SIZE);
     let frame_cptr = *next_slot;
     let Capability::Frame { id, .. } = retype_frame(state, root, untyped_cptr, ObjectType::FrameSmall, frame_cptr) else {
@@ -1010,7 +1011,7 @@ pub fn map_page(state: &mut KernelState, root: TcbId, untyped_cptr: CPtr, bytes:
     let paddr = state.frames.get(id.0 as usize).unwrap().paddr;
     // SAFETY: a page just retyped and zeroed, the launcher's alone, reached physically here; the bytes fit it (asserted).
     unsafe { core::ptr::copy_nonoverlapping(bytes.as_ptr(), paddr as *mut u8, bytes.len()) };
-    map(state, root, frame_cptr, vspace, vaddr, PERM_R | PERM_W | PERM_U);
+    map(state, root, frame_cptr, vspace, vaddr, perms);
     delete(state, root, frame_cptr);
 }
 

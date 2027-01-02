@@ -4,7 +4,10 @@
 //! ```text
 //! lantern-mkdisk --out <disk.img> [--size-mib <n>] --package <a.lpkg> [--package <b.lpkg> ...]
 //!                [--bootable --loader <BOOTRISCV64.EFI> --boot-image <lantern-boot-system>] [--model <m.lmod>]
+//! lantern-mkdisk --hash <file> ...
 //! ```
+//!
+//! `--hash` prints each file's BLAKE3 hash, which is what the booted system's `measurements` shows for it (RFC-0041).
 //!
 //! Writes a raw image: a GPT (`lantern_abi::gpt`) with partitions each aligned to 1 MiB:
 //!
@@ -67,6 +70,12 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), String> {
+    if std::env::args().nth(1).as_deref() == Some("--hash") {
+        for path in std::env::args().skip(2) {
+            println!("{}  {path}", blake3::hash(&std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?));
+        }
+        return Ok(());
+    }
     let usage = "lantern-mkdisk --out <disk.img> [--size-mib <n>] --package <a.lpkg> [--package <b.lpkg> ...] \
                  [--bootable --loader <BOOTRISCV64.EFI> --boot-image <lantern-boot-system>] [--model <m.lmod>] [--no-archive] [--no-seed] [--no-keystore] [--update]";
     let (mut out, mut size_mib, mut paths, mut bootable, mut loader, mut boot_image) = (None, None, Vec::new(), false, None, None);
@@ -168,6 +177,10 @@ fn run() -> Result<(), String> {
     let boot = if bootable { ", bootable" } else { "" };
     let with_model = if model.is_some() { ", a model" } else { "" };
     println!("lantern-mkdisk: {out}: {size_mib} MiB, {} package(s), an empty store{with_model}{boot}", paths.len());
+    if let Some(boot_image) = &boot_image {
+        let bytes = std::fs::read(boot_image).map_err(|e| format!("{boot_image}: {e}"))?;
+        println!("lantern-mkdisk: its `measurements` should show boot image {}", blake3::hash(&bytes));
+    }
     Ok(())
 }
 

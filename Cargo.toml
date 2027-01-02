@@ -107,6 +107,8 @@ path = "src/runtime_fs_demo/main.rs"
 [dependencies]
 lantern-hal = { git = "https://github.com/lantern-os/lantern-hal", branch = "main" }
 lantern-kernel = { git = "https://github.com/lantern-os/lantern-kernel", branch = "main" }
+# RFC-0041 step 5: hashes of what the system image starts. The same crate lantern-crypto uses; the kernel doesn't.
+blake3 = { version = "1", default-features = false }
 
 [features]
 # `binder-matrix.sh` only: lowers the policy store's per-grant quota of operation records to 1, so the quota

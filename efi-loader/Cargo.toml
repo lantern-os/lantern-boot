@@ -18,6 +18,8 @@ test = false
 [dependencies]
 # UEFI's types and constants only: no code.
 r-efi = { version = "5", default-features = false }
+# RFC-0041 step 5: the boot image's hash.
+blake3 = { version = "1", default-features = false }
 
 [profile.dev]
 panic = "abort"

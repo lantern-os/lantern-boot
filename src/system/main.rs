@@ -17,6 +17,9 @@ mod elf;
 #[path = "../jitter.rs"]
 mod jitter;
 
+#[path = "../measure.rs"]
+mod measure;
+
 #[path = "../fdt.rs"]
 mod fdt;
 #[path = "../platform.rs"]

@@ -256,6 +256,8 @@ const KEYSTORE_ARCHIVER_CHANNEL: usize = APP_SLOTS + 2;
 const SHELL_ARCHIVE_READER_CPTR: CPtr = 14;
 /// RFC-0041: how the random-number driver is, for `randomness`.
 const SHELL_RNG_READER_CPTR: CPtr = 15;
+/// RFC-0041 step 5: what booted, read-only, for `measurements`.
+const SHELL_MEASUREMENTS_VADDR: usize = 0x9003_0000;
 /// `launch-binder`'s own CNode, with a launcher.
 const BINDER_SELF_CNODE_CPTR: CPtr = 15;
 
@@ -794,6 +796,17 @@ pub unsafe fn run(mem_end: usize) -> ! {
     ];
     let [shell, keystore, store, binder, launcher, policy_store, driver, volume, inference, rng_driver, net_driver, net, wallet, archiver] =
         launch::load_all(state, root, untyped_cptr, &specs, &mut next_slot);
+    let measured = measure(&specs, disk, k3_rng);
+    launch::map_page(
+        state,
+        root,
+        untyped_cptr,
+        measured.page(),
+        shell.vspace_cptr,
+        SHELL_MEASUREMENTS_VADDR,
+        launch::PERM_R | launch::PERM_U,
+        &mut next_slot,
+    );
     launch::map_small_device_frame(state, root, uart_page(), shell.vspace_cptr, SHELL_UART_VADDR, &mut next_slot);
     // The runtime's ELF, the launcher's alone. The packages are on the disk.
     launch::map_set(state, root, untyped_cptr, &[CONFINED_RUNTIME_ELF], &[launcher.vspace_cptr], LAUNCHER_RUNTIME_VADDR, &mut next_slot);
@@ -935,6 +948,25 @@ pub unsafe fn run(mem_end: usize) -> ! {
     unsafe { lantern_kernel::enter_first_thread(shell.tcb) }
 }
 
+/// RFC-0041 step 5: hashes every program in `specs`, in order, and the runtime the launcher starts apps in. It prints the
+/// summary; the shell's `measurements` shows the rest.
+fn measure(specs: &[ProgramSpec; 14], disk: Disk, k3_rng: bool) -> crate::measure::Measurements {
+    let disk_driver = if matches!(disk, Disk::Nvme(_)) { "nvme-driver" } else { "blk-driver" };
+    let rng_driver = if k3_rng { "k3-rng" } else { "rng-driver" };
+    // In `specs`' order.
+    let names = [
+        "shell", "keystore-service", "store-service", "launch-binder", "launcher", "policy-store", disk_driver, "volume",
+        "inference-service", rng_driver, "net-driver", "net", "wallet", "archiver",
+    ];
+    let mut list = crate::measure::Measurements::new(crate::platform::get().image_hash);
+    for (name, spec) in names.iter().zip(specs) {
+        list.program(name, spec.elf_bytes);
+    }
+    list.program("confined-runtime", CONFINED_RUNTIME_ELF);
+    crate::println!("system: measured {} things; summary {}", list.count(), crate::measure::Hex(list.summary()));
+    list
+}
+
 /// RFC-0041 step 2: turns the K3's random-number block's clock on, as SpacemiT's OP-TEE does. The registers are the whole
 /// chip's, so boot writes them, and the driver gets only the block's own page.
 fn start_k3_rng_clock() {
@@ -962,7 +994,7 @@ fn give_jitter(state: &mut lantern_kernel::state::KernelState, root: TcbId, unty
         counts.iter().filter(|&&c| c != 0).count(),
         counts.iter().max().unwrap_or(&0)
     );
-    launch::map_page(state, root, untyped_cptr, &samples, vspace, R_JITTER_VADDR, next_slot);
+    launch::map_page(state, root, untyped_cptr, &samples, vspace, R_JITTER_VADDR, launch::PERM_R | launch::PERM_W | launch::PERM_U, next_slot);
     // The driver has the only copy once this is gone.
     for s in &mut samples {
         // SAFETY: a byte of a live local array.

@@ -12,7 +12,7 @@ the foundation of all other guarantees; threats here are top severity (system th
 | # | Threat | Mitigation |
 | --- | --- | --- |
 | B1 | Tampered firmware/loader/kernel image | Verify signatures against a hardware-anchored trust root; refuse unverified images. **Not yet:** since [ADR-0037](https://github.com/lantern-os/lantern-rfcs/blob/main/adr/0037-installing-a-bootable-disk.md), the firmware runs the disk's EFI loader, which runs the disk's boot image, and neither is verified. On RFC-0023's checklist. |
-| B2 | Evil-maid / persistence below the OS | Measured boot makes tampering detectable via attestation. |
+| B2 | Evil-maid / persistence below the OS | Measured boot makes tampering detectable via attestation. **Today it only records:** the EFI loader and boot hash what they start, and the shell shows it ([RFC-0041](https://github.com/lantern-os/lantern-rfcs/blob/main/rfcs/0041-root-of-trust-on-the-k3.md) step 5). **Not mitigated:** nothing signs or checks the list, so a changed image can show a false one; the firmware and the loader itself aren't measured. |
 | B3 | Rollback to a vulnerable signed version | Monotonic version counters / anti-rollback (hardware dependent). |
 | B4 | Trust-anchor compromise | Keys held in enclave; rotation policy; defence in depth. |
 | B5 | Attestation abused as a tracker | Mediate who can request attestation; minimise linkable detail ([Identity](https://github.com/lantern-os/lantern-docs/blob/main/wiki/Identity.md)). |

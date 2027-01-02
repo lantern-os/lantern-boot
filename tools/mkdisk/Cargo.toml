@@ -13,3 +13,5 @@ path = "src/main.rs"
 [dependencies]
 # Its own `lantern-os` repo.
 lantern-abi = { git = "https://github.com/lantern-os/lantern-abi", branch = "main" }
+# RFC-0041 step 5: the hashes a booted system shows for the same files.
+blake3 = "1"

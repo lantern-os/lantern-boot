@@ -5,6 +5,11 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
+- **The system shows what booted (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 5, a Draft).** The EFI loader hashes the
+  boot image's file with BLAKE3 before placing it, and boot (`src/measure.rs`) hashes each program it starts, chaining
+  them into one summary. Boot prints the summary; the shell's `measurements` shows the list; `lantern-mkdisk --hash` gives
+  the same hashes for the files. It's a statement, not a proof: nothing signs it, and a changed image could show any list.
+  Checked in QEMU by `scripts/boot-disk.sh`, and on the board by `board-run.sh`.
 - **Keys belong to one machine (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 3, a Draft).** The system's keystore no longer
   uses demo constants. On its first start a machine makes a 256-bit seed, kept on the disk's new keystore partition, and
   each key is BLAKE3, keyed by the seed, of its purpose. Without a seed there are no keys. **The system now needs a

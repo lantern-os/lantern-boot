@@ -27,8 +27,20 @@ pub fn lowest_fit(free: impl Iterator<Item = (u64, u64)>) -> Option<u64> {
 /// The hand-off to the kernel in `a2` and `a3` (RFC-0039): this magic, `b"LNTNEFI1"` little-endian, then a pointer to
 /// a [`Reserved`] table. Any other `a2` means there's no table, as when OpenSBI starts the kernel directly.
 pub const HANDOFF_MAGIC: u64 = u64::from_le_bytes(*b"LNTNEFI1");
-/// The most ranges the table holds: one page, less its count word, of `(base, size)` pairs.
-pub const MAX_RESERVED: usize = 255;
+/// The most ranges the table holds: one page of `(base, size)` pairs, less its count word and the measurement's five.
+pub const MAX_RESERVED: usize = 253;
+/// RFC-0041 step 5: the table's last words hold this, `b"LNTNMEAS"` little-endian, then the BLAKE3 hash of `BOOT.ELF`, every
+/// byte of the file, taken before any of it was placed. A kernel that doesn't know of it finds the rest unchanged.
+pub const MEASURED_MAGIC: u64 = u64::from_le_bytes(*b"LNTNMEAS");
+pub const MEASURED_AT: usize = 507;
+
+/// Writes `BOOT.ELF`'s hash into the hand-off table.
+pub fn measure(elf: &[u8], table: &mut [u64; 512]) {
+    table[MEASURED_AT] = MEASURED_MAGIC;
+    for (word, bytes) in table[MEASURED_AT + 1..].iter_mut().zip(blake3::hash(elf).as_bytes().chunks_exact(8)) {
+        *word = u64::from_le_bytes(bytes.try_into().unwrap());
+    }
+}
 
 /// What the firmware's memory map says isn't free once boot services are gone: every descriptor but the loader's own
 /// memory, boot services' (which `ExitBootServices` frees) and conventional memory. Firmware runtime services, reserved
@@ -217,6 +229,18 @@ mod tests {
             assert!(base >= at && base + KERNEL_SIZE <= at + KERNEL_SIZE + KERNEL_ALIGN);
         }
         assert_eq!(aligned_base(u64::MAX), None);
+    }
+
+    #[test]
+    fn the_measurement_sits_after_the_most_ranges_and_is_the_files_hash() {
+        assert!(1 + 2 * MAX_RESERVED <= MEASURED_AT);
+        let mut table = [7u64; 512];
+        measure(b"", &mut table);
+        assert_eq!(table[..MEASURED_AT], [7; MEASURED_AT]);
+        assert_eq!(table[MEASURED_AT].to_le_bytes(), *b"LNTNMEAS");
+        // BLAKE3's published hash of no bytes.
+        assert_eq!(table[508].to_le_bytes(), [0xaf, 0x13, 0x49, 0xb9, 0xf5, 0xf9, 0xa1, 0xa6]);
+        assert_eq!(table[511].to_le_bytes()[6..], [0x32, 0x62]);
     }
 
     #[test]

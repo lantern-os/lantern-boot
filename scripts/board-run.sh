@@ -9,6 +9,7 @@
 #
 #   BOARD     a name for the record (default: qemu, or k3-pico-itx with SERIAL)
 #   BOOT_WAIT seconds to wait for the prompt, including the time a person takes to power-cycle (default: 180)
+#   BOOT_IMAGE  the boot image on the disk, by absolute path, to compare its hash (default: QEMU's own build)
 #   RECORD    1 to keep the console log and results under hardware/$BOARD/runs/ (default: 1 with SERIAL)
 #
 # Cases:
@@ -59,6 +60,7 @@ if [ -n "${QEMU:-}" ]; then
         --boot-image "$OLDPWD/$TARGET/lantern-boot-system" --package "$OLDPWD/assets/probe.lpkg" \
         --package "$OLDPWD/assets/fs-probe.lpkg") >/dev/null || exit 2
     cp "$VARS" "$WORK/vars.fd"
+    BOOT_IMAGE=${BOOT_IMAGE:-$PWD/$TARGET/lantern-boot-system}
 fi
 
 failures=0
@@ -153,6 +155,23 @@ check_randomness() {
     expect 'passed their health tests; a seed kept on the disk, replaced at this start; ' 30
 }
 
+# check_measurements: the list of what booted (RFC-0041 step 5) has the boot image, and with BOOT_IMAGE its hash is that
+# file's; the summary boot printed is the shell's. The summary is kept in $SUMMARY.
+check_measurements() {
+    type_line measurements
+    expect '  summary  ' 30 || return
+    sleep 1
+    local got want
+    got=$(tr -d '\r' <"$WORK/out" | awk '/^  boot image / { print $NF }' | tail -1)
+    SUMMARY=$(tr -d '\r' <"$WORK/out" | awk '/^  summary / { print $NF }' | tail -1)
+    [ ${#got} = 64 ] || fail "no hash for the boot image"
+    if [ -n "${BOOT_IMAGE:-}" ]; then
+        want=$(cd tools/mkdisk && cargo run -q --target "$HOST" -- --hash "$BOOT_IMAGE" | awk '{ print $1 }')
+        [ "$got" = "$want" ] || fail "boot image: want $want, got $got"
+    fi
+    [ ${#SUMMARY} = 64 ] && grep -aqF "things; summary $SUMMARY" "$WORK/out" || fail "boot's summary isn't the shell's"
+}
+
 PROMPT='allow? [y]es once, [a]lways, [n]o, n[e]ver >'
 DONE='lantern: "confined-fs-probe" finished.'
 TEXT='kept across a power cycle'
@@ -164,6 +183,8 @@ expect 'Type help for commands.' "$BOOT_WAIT" && {
     expect "$PROMPT" 60 && type_line a && expect "$DONE" 60
     type_line "write 1 $TEXT" && expect 'written, as you.' 30
     check_randomness
+    check_measurements
+    FIRST_SUMMARY=${SUMMARY:-}
 }
 grep -aq PANIC "$WORK/out" && fail 'a panic'
 check_tier
@@ -179,6 +200,8 @@ expect 'Type help for commands.' "$BOOT_WAIT" && {
     expect "$DONE" 60
     type_line 'read 1' && expect "  $TEXT" 30
     check_randomness
+    check_measurements
+    [ "${SUMMARY:-}" = "${FIRST_SUMMARY:-}" ] || fail 'the same software gave another summary after the restart'
 }
 grep -aqF "$PROMPT" "$WORK/out" && fail 'asked again: the decision was lost'
 grep -aq PANIC "$WORK/out" && fail 'a panic'
