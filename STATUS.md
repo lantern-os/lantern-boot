@@ -5,6 +5,10 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
+- **Timing jitter measured, and sampled better (2027-01-02, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)
+  step 2).** On the K3, one start in eight failed the jitter's health test and so had no keys: a sample covered too few memory
+  accesses. `lantern-boot-jitter-probe` measured six settings there (`scripts/jitter-probe.sh`). A sample now covers 128
+  accesses, not 4, and the test assumes one bit a sample, not half.
 - **Published programs hold no local paths (2027-01-02).** `scripts/rebuild-assets.sh` rebuilds the programs in `assets/`
   with the building machine's paths replaced, and fails if any are left. Versions before this one hold them, in the history.
 - **The system shows what booted (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)/[ADR-0046](../lantern-rfcs/adr/0046-root-of-trust-reversible-part.md) step 5).** The EFI loader hashes the

@@ -5,7 +5,7 @@
 //! ([ADR-0033](../../lantern-rfcs/adr/0033-deadlines-and-a-capability-clock.md)). Opening the cycle counter to the driver
 //! would open it to every program.
 //!
-//! Each sample is the low byte of how long a few memory accesses took, with the line pushed out to memory first where the
+//! Each sample is the low byte of how long many memory accesses took, with the line pushed out to memory first where the
 //! machine can. That depends on the memory's refresh, the caches and the other cores. The driver tests the samples, and
 //! refuses to serve if they're too regular.
 
@@ -20,9 +20,29 @@ struct Scratch([u8; LINES * LINE]);
 
 /// Fills `out`, and returns which counter it used.
 pub fn sample(out: &mut [u8; SAMPLES]) -> &'static str {
-    // The timer is hundreds of times coarser, so a sample on it covers more accesses.
-    let (counter, accesses, name): (fn() -> u64, _, _) =
-        if cycle_counts() { (cycle, 4, "cycle counter") } else { (time, 64, "timer") };
+    let (counter, accesses, name) = source();
+    fill(out, counter, accesses);
+    name
+}
+
+/// The counter this machine allows, how many accesses a sample on it covers, and its name.
+pub fn source() -> (fn() -> u64, usize, &'static str) {
+    // Measured on the K3 over 288 rounds (`jitter_probe`): at 128 accesses the commonest value was never over 2.8% of a round,
+    // and the sample before gave away 1.3% of the next ones. At 4, which this used to be, those were 71% and 54%, and one start
+    // in eight failed the driver's test.
+    //
+    // The timer is for a machine that hides its cycle counter, which neither QEMU nor the K3 does. It's hundreds of times
+    // coarser. In QEMU no number of accesses from 64 to 8192 passed the driver's test reliably, so expect such a machine to get
+    // no random numbers, and no keys, until it has a better source.
+    if cycle_counts() {
+        (cycle, 128, "cycle counter")
+    } else {
+        (time, 64, "timer")
+    }
+}
+
+/// Fills `out` from `counter`, each sample covering `accesses` memory accesses.
+pub fn fill(out: &mut [u8; SAMPLES], counter: fn() -> u64, accesses: usize) {
     let mut scratch = Scratch([0; LINES * LINE]);
     let base = scratch.0.as_mut_ptr();
     let mut at = 0usize;
@@ -42,7 +62,6 @@ pub fn sample(out: &mut [u8; SAMPLES]) -> &'static str {
         *slot = now.wrapping_sub(before) as u8;
         before = now;
     }
-    name
 }
 
 fn time() -> u64 {

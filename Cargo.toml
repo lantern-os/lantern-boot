@@ -65,6 +65,11 @@ name = "lantern-boot-k3-inventory"
 path = "src/k3_inventory/main.rs"
 
 [[bin]]
+# RFC-0041 step 2: measures the timing jitter, to choose how it's sampled. See src/jitter_probe/main.rs's module doc.
+name = "lantern-boot-jitter-probe"
+path = "src/jitter_probe/main.rs"
+
+[[bin]]
 # RFC-0041 step 4's proof, on the K3 only: a device's write over this image is refused by the IOPMP fence.
 # See src/fence_demo/main.rs's module doc.
 name = "lantern-boot-fence-demo"
