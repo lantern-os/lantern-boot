@@ -217,6 +217,8 @@ pub struct Platform {
     pub iommu: Option<Iommu>,
     /// The machine is built on a SpacemiT K3, whose IOPMP checkers ([`crate::iopmp`]) the tree doesn't list.
     pub k3: bool,
+    /// The hash of this image's file, if the EFI loader that started it took one (RFC-0041 step 5).
+    pub image_hash: Option<[u8; 32]>,
 }
 
 /// The compatible strings of UARTs this console drives: all 16550 register layouts.
@@ -325,6 +327,7 @@ impl Platform {
             pci_n: 0,
             iommu: None,
             k3: fdt.find(b"/")?.map_or(Ok(false), |root| root.is_compatible(b"spacemit,k3"))?,
+            image_hash: None,
         };
         platform.memory(&fdt)?;
         platform.devices(&fdt, intc_phandle)?;
@@ -911,6 +914,11 @@ const HANDOFF_MAGIC: u64 = u64::from_le_bytes(*b"LNTNEFI1");
 /// The most ranges its table holds: one page, less its count.
 #[cfg(target_arch = "riscv64")]
 const HANDOFF_MAX: u64 = 255;
+/// `efi-loader`'s `MEASURED_MAGIC` and `MEASURED_AT`: this image's hash, in the table's last five words.
+#[cfg(target_arch = "riscv64")]
+const MEASURED_MAGIC: u64 = u64::from_le_bytes(*b"LNTNMEAS");
+#[cfg(target_arch = "riscv64")]
+const MEASURED_AT: usize = 507;
 
 /// Reserves every range in the EFI loader's table, if `a2` held its magic: memory the firmware's map says isn't free
 /// once boot services are gone. A table that isn't wholly inside RAM, or claims more than a page holds, is refused.
@@ -940,6 +948,16 @@ fn reserve_firmware_memory(p: &mut Platform) -> Result<(), PlatformError> {
         // SAFETY: as above; `1 + 2 * i + 1 < 512`.
         let (base, size) = unsafe { (core::ptr::read_volatile(words.add(1 + 2 * i)), core::ptr::read_volatile(words.add(2 + 2 * i))) };
         p.reserve(Region { base, size })?;
+    }
+    // SAFETY: as above: the page's last five words.
+    let word = |i: usize| unsafe { core::ptr::read_volatile(words.add(MEASURED_AT + i)) };
+    // A table with more ranges than the loader that measures allows has ranges there instead.
+    if 2 * (count as usize) < MEASURED_AT && word(0) == MEASURED_MAGIC {
+        let mut hash = [0u8; 32];
+        for (i, bytes) in hash.chunks_exact_mut(8).enumerate() {
+            bytes.copy_from_slice(&word(1 + i).to_le_bytes());
+        }
+        p.image_hash = Some(hash);
     }
     Ok(())
 }

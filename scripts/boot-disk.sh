@@ -97,6 +97,35 @@ print(max(seqs) if seqs else 0)
 PY
 }
 
+# hash_of <file>: what `measurements` should show for it, hashed on this machine.
+hash_of() {
+    (cd "$REPO/tools/mkdisk" && cargo run -q --target "$HOST" -- --hash "$1") | awk '{ print $1 }'
+}
+REPO=$(pwd)
+
+# shown <name>: the hash the last boot's `measurements` showed for it.
+shown() {
+    tr -d '\r' <"$WORK/out" | awk -v n="$1 " 'index($0, "  " n) == 1 { h = $NF } END { print h }'
+}
+
+# measured <boot image>: `measurements` shows that file's hash, each embedded program's, and the summary boot printed.
+measured() {
+    local name file want n=0
+    printf 'measurements\r' >&3
+    expect '  summary  ' || return
+    sleep 0.5
+    [ "$(shown 'boot image')" = "$(hash_of "$1")" ] || fail "boot image: want $(hash_of "$1"), got $(shown 'boot image')"
+    local disk=blk-driver
+    [ "${DISK_BUS:-virtio}" = nvme ] && disk=nvme-driver
+    for name in shell keystore-service store-service launch-binder launcher policy-store $disk volume inference-service \
+        rng-driver net-driver net wallet archiver confined-runtime; do
+        want=$(hash_of "$REPO/assets/$name.elf")
+        [ -n "$want" ] && [ "$(shown "$name")" = "$want" ] || fail "$name: want $want, got $(shown "$name")"
+        n=$((n + 1))
+    done
+    grep -aqF "system: measured $((n + 1)) things; summary $(shown summary)" "$WORK/out" || fail "boot's summary isn't the shell's"
+}
+
 PROMPT='allow? [y]es once, [a]lways, [n]o, n[e]ver >'
 DONE='lantern: "confined-fs-probe" finished.'
 AGENT_DONE='lantern: "file-assistant" finished.'
@@ -113,6 +142,8 @@ for n in 2 3 4; do
     expect_nth "$PROMPT" "$n" && printf 'a\r' >&3
 done
 expect "$AGENT_DONE" && printf 'read 2\r' >&3 && expect "  $CONTINUED"
+measured "$REPO/$TARGET/lantern-boot-system"
+first_summary=$(shown summary)
 stop
 grep -aq 'PANIC' "$WORK/out" && fail 'a panic'
 # RFC-0039: the loader handed over what EDK2 keeps after ExitBootServices, and boot reserved it.
@@ -130,9 +161,25 @@ printf 'run confined-fs-probe\r' >&3
 expect "$DONE"
 printf 'run file-assistant\r' >&3
 expect "$AGENT_DONE" && printf 'read 2\r' >&3 && expect "  $CONTINUED"
+measured "$REPO/$TARGET/lantern-boot-system"
+[ "$(shown summary)" = "$first_summary" ] || fail 'the same software gave another summary'
 stop
 grep -aqF "$PROMPT" "$WORK/out" && fail 'asked again: the decision was lost'
 [ "$(store_seq)" = 5 ] || fail "want the store's fifth image, got $(store_seq)"
+[ "$failures" = "$before" ] && printf 'ok    %s\n' "$CASE"
+
+# RFC-0041 step 5: one byte more at the end of the boot image, which nothing loads, changes its hash and the summary.
+CASE='a boot image changed by one byte measures differently'
+before=$failures
+cp "$TARGET/lantern-boot-system" "$WORK/changed" && printf '\x01' >>"$WORK/changed"
+(cd tools/mkdisk && cargo run -q --target "$HOST" -- --out "$WORK/disk.img" --bootable --loader "$WORK/BOOTRISCV64.EFI" \
+    --boot-image "$WORK/changed" --package "$OLDPWD/assets/probe.lpkg") >/dev/null || exit 2
+cp "$VARS_TEMPLATE" "$WORK/vars.fd"
+boot
+expect 'Type help for commands.' && measured "$WORK/changed"
+[ "$(shown 'boot image')" != "$(hash_of "$REPO/$TARGET/lantern-boot-system")" ] || fail 'the changed image has the same hash'
+[ "$(shown summary)" != "$first_summary" ] || fail 'the changed image has the same summary'
+stop
 [ "$failures" = "$before" ] && printf 'ok    %s\n' "$CASE"
 
 # RFC-0039: the same image, loaded away from its link address, relocates itself. A loader built `place-high` takes
@@ -149,6 +196,8 @@ boot
 expect 'Type help for commands.'
 printf 'run confined-fs-probe\r' >&3
 expect "$PROMPT" && printf 'a\r' >&3 && expect "$DONE"
+# The hash is of the file, so where it's loaded doesn't matter.
+measured "$REPO/$TARGET/lantern-boot-system"
 stop
 at=$(grep -a -o 'running at 0x[0-9a-f]*' "$WORK/out" | head -1 | awk '{ print $3 }')
 [ -n "$at" ] && [ "$at" != 0x80200000 ] || fail "want the kernel away from its link address, got ${at:-nothing}"

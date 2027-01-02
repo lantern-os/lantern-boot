@@ -674,4 +674,11 @@ grep -aqF '  #0      BOOT' "$OUT" && fail 'a record from a changed export was sh
 stop
 ok
 
+case_ 'started without the EFI loader, it says its own image was not measured'
+boot
+type_line measurements && expect '  summary  ' && expect "  the boot image itself wasn't measured"
+grep -aqE '^  boot image ' "$OUT" && fail 'a hash for an image nothing measured'
+stop
+ok
+
 [ "$failures" -eq 0 ] && echo 'all matched' || { echo "$failures mismatched"; exit 1; }

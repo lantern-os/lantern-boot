@@ -67,6 +67,7 @@ on the host first, in another terminal: QEMU's network reaches the host at `10.0
 ```text
 > run greeter               (it asks for alice.test and for bob.test: answer each)
 > randomness                whether the random-number generator is working
+> measurements              the hash of each thing that booted; compare with lantern-mkdisk --hash <file>
 > identities                which identity it presented to each: two different keys
 > audit 20                  every connect, send and receive, with the key it used
 ```
