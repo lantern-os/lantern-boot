@@ -390,7 +390,8 @@ boot
 run confined-probe
 expect "$PROMPT" && type_line a && expect "$DONE"
 run confined-fs-probe
-expect "$PROMPT" && type_line a && expect "$FS_DONE"
+# The second question, not the first one again: an answer typed before its question is refused.
+expect "$PROMPT" 2 && type_line a && expect "$FS_DONE"
 for n in 2 3 4 5; do
     run confined-probe && expect "$DONE" "$n"
 done
@@ -405,7 +406,8 @@ FEATURES=launcher-hold-test boot
 run confined-probe
 expect "$PROMPT" && type_line a && expect "$DONE"
 run confined-fs-probe
-expect "$PROMPT" && type_line a && expect "$FS_DONE"
+# The second question, not the first one again: an answer typed before its question is refused.
+expect "$PROMPT" 2 && type_line a && expect "$FS_DONE"
 run confined-probe && expect "$DONE" 2
 run confined-fs-probe && expect "$FS_DONE" 2
 type_line grants

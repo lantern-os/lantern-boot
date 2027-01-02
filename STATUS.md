@@ -5,17 +5,19 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
-- **The system shows what booted (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 5, a Draft).** The EFI loader hashes the
+- **Published programs hold no local paths (2027-01-02).** `scripts/rebuild-assets.sh` rebuilds the programs in `assets/`
+  with the building machine's paths replaced, and fails if any are left. Versions before this one hold them, in the history.
+- **The system shows what booted (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)/[ADR-0046](../lantern-rfcs/adr/0046-root-of-trust-reversible-part.md) step 5).** The EFI loader hashes the
   boot image's file with BLAKE3 before placing it, and boot (`src/measure.rs`) hashes each program it starts, chaining
   them into one summary. Boot prints the summary; the shell's `measurements` shows the list; `lantern-mkdisk --hash` gives
   the same hashes for the files. It's a statement, not a proof: nothing signs it, and a changed image could show any list.
   Checked in QEMU by `scripts/boot-disk.sh`, and on the board by `board-run.sh`.
-- **Keys belong to one machine (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 3, a Draft).** The system's keystore no longer
+- **Keys belong to one machine (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)/[ADR-0046](../lantern-rfcs/adr/0046-root-of-trust-reversible-part.md) step 3).** The system's keystore no longer
   uses demo constants. On its first start a machine makes a 256-bit seed, kept on the disk's new keystore partition, and
   each key is BLAKE3, keyed by the seed, of its purpose. Without a seed there are no keys. **The system now needs a
   random-number generator, and disks made before this must be made again.** Proved in QEMU by `scripts/net-matrix.sh`, and on
   the board by `board-run.sh`. The single-service demo images keep their fixed keys.
-- **Randomness no longer trusts one source (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 2, a Draft).** `rng-driver/`
+- **Randomness no longer trusts one source (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)/[ADR-0046](../lantern-rfcs/adr/0046-root-of-trust-reversible-part.md) step 2).** `rng-driver/`
   is now a ChaCha20 generator keyed by BLAKE3 over the hardware's bytes, timing jitter that boot samples (`src/jitter.rs`),
   and a seed on the disk's new seed partition, replaced at each start before anything is served. SP 800-90B's two health
   tests run at start-up and on every request; a failure stops it for good. Two programs share it: `lantern-rng-driver` for
@@ -23,7 +25,7 @@
   `randomness` shows its state. Proved in QEMU by `scripts/net-matrix.sh`; and on the board by
   `board-run.sh`, where the wallet made its root from it. The board has no network driver, so no session has run there.
   The programs the system image embeds are now stripped, which keeps it inside its 4 MiB.
-- **The K3's other devices are fenced off (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 4, a Draft).** `src/iopmp.rs` programs
+- **The K3's other devices are fenced off (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)/[ADR-0046](../lantern-rfcs/adr/0046-root-of-trust-reversible-part.md) step 4).** `src/iopmp.rs` programs
   eight of the K3's nine IOPMP checkers and locks them until a reset, before any program runs: devices LanternOS doesn't
   drive can't reach its memory, the disk's PCIe path reaches only its driver's window and the IOMMU's tables (read-only),
   and the real-time cores keep only their own memory. A K3 that can't be fenced is refused. Proved on the board by

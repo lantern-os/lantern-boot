@@ -89,7 +89,7 @@ the roadmap's next step.
   keeps audit history, is in `lantern-shell`.
 - `tools/mkdisk/`, `tools/elf2efi/`, `tools/mkmodel/`, `tools/peer/` — host tools that write the disk, build the EFI
   loader, convert the model, and stand in for a network peer.
-- `scripts/` — the QEMU suites, `make-image.sh`, and `get-model.sh`.
+- `scripts/` — the QEMU suites, `make-image.sh`, `get-model.sh`, and `rebuild-assets.sh`, which rebuilds the programs in `assets/`.
 - [`ARCHITECTURE.md`](./ARCHITECTURE.md), [`THREAT_MODEL.md`](./THREAT_MODEL.md), [`STATUS.md`](./STATUS.md).
 
 ## Why this matters
