@@ -54,9 +54,9 @@ impl Health {
         Self::new(9, 71)
     }
 
-    /// For timing jitter: at least half a bit a sample.
+    /// For timing jitter: at least one bit a sample. On the K3 the worst of 288 rounds held about five (`../../src/jitter.rs`).
     pub const fn jitter() -> Self {
-        Self::new(61, 422)
+        Self::new(31, 325)
     }
 
     pub fn check(&mut self, samples: &[u8]) -> Result<(), Unhealthy> {
@@ -165,7 +165,7 @@ mod tests {
 
     #[test]
     fn a_stuck_source_fails_at_the_cutoff_and_not_before() {
-        for (new, cutoff) in [(Health::hardware as fn() -> Health, 9), (Health::jitter, 61)] {
+        for (new, cutoff) in [(Health::hardware as fn() -> Health, 9), (Health::jitter, 31)] {
             assert_eq!(new().check(&vec![7; cutoff - 1]), Ok(()));
             assert_eq!(new().check(&vec![7; cutoff]), Err(Unhealthy::Repeated));
         }
@@ -177,10 +177,10 @@ mod tests {
         let mut samples = noise(3, START_BYTES);
         samples.iter_mut().step_by(2).for_each(|s| *s = 0);
         assert_eq!(Health::hardware().check(&samples), Err(Unhealthy::Lopsided));
-        // Jitter may be that poor, but not seven in eight.
+        // Jitter may be that poor, but not three in four.
         assert_eq!(Health::jitter().check(&samples), Ok(()));
         let mut samples = noise(4, JITTER_BYTES);
-        samples.iter_mut().enumerate().filter(|(i, _)| i % 8 != 7).for_each(|(_, s)| *s = 0);
+        samples.iter_mut().enumerate().filter(|(i, _)| i % 4 != 3).for_each(|(_, s)| *s = 0);
         assert_eq!(Health::jitter().check(&samples), Err(Unhealthy::Lopsided));
     }
 
