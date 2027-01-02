@@ -5,6 +5,11 @@
 **Roadmap:** Phase 3 closed and Phase 4 (hardware and assurance) opened, 2026-11-16, per [RFC-0036](../lantern-rfcs/rfcs/0036-phase-3-to-phase-4-transition.md)/[ADR-0041](../lantern-rfcs/adr/0041-phase-3-complete-phase-4-opened.md).
 
 ## Done
+- **Keys belong to one machine (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 3, a Draft).** The system's keystore no longer
+  uses demo constants. On its first start a machine makes a 256-bit seed, kept on the disk's new keystore partition, and
+  each key is BLAKE3, keyed by the seed, of its purpose. Without a seed there are no keys. **The system now needs a
+  random-number generator, and disks made before this must be made again.** Proved in QEMU by `scripts/net-matrix.sh`, and on
+  the board by `board-run.sh`. The single-service demo images keep their fixed keys.
 - **Randomness no longer trusts one source (2027-01-01, [RFC-0041](../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md) step 2, a Draft).** `rng-driver/`
   is now a ChaCha20 generator keyed by BLAKE3 over the hardware's bytes, timing jitter that boot samples (`src/jitter.rs`),
   and a seed on the disk's new seed partition, replaced at each start before anything is served. SP 800-90B's two health

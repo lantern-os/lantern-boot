@@ -1,5 +1,5 @@
-//! The program both drivers are: start-up, then one client, the wallet, served 24 bytes a call
-//! (`lantern_abi::net::random`). The shell may ask how it is, and gets no random bytes.
+//! The program both drivers are: start-up, then two clients, the wallet and the keystore, served 24 bytes
+//! a call (`lantern_abi::net::random`). The shell may ask how it is, and gets no random bytes.
 //!
 //! It serves nothing until each source has passed its health tests and the seed on the disk has been replaced. If a test
 //! fails then, or later, it tells the shell, and refuses every request from then on.
@@ -39,7 +39,7 @@ pub fn run(source: Result<impl Source, usize>) -> ! {
     loop {
         let Ok(received) = sys::recv(ENDPOINT) else { continue };
         match received.badge {
-            random_badge::WALLET => {}
+            random_badge::WALLET | random_badge::KEYSTORE => {}
             random_badge::READER => {
                 let _ = reply_random_state(RandomState::Serving { kept, outputs });
                 continue;

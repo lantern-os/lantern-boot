@@ -14,7 +14,7 @@
 # Cases:
 #   first boot   the console comes up; `run confined-fs-probe`, answered "always", finishes; a file is written
 #   both         it states its RFC-0036 hardware tier and software-only limits (RFC-0039 §7)
-#   both         `randomness` says the generator works (RFC-0041), or in QEMU, where the runner gives it none, that there is none
+#   both         `randomness` says the generator works (RFC-0041)
 #   reboot       after a power cycle, the probe runs again without asking, and the file reads back
 #
 # Exits nonzero on any mismatch.
@@ -75,7 +75,7 @@ power_on() {
         qemu-system-riscv64 -machine "${MACHINE:-virt}",acpi=off ${SMP:+-smp "$SMP"} ${CPU:+-cpu "$CPU"} -m 256M -display none -serial pty -monitor none \
             -drive "if=pflash,unit=0,format=raw,readonly=on,file=$CODE" -drive "if=pflash,unit=1,format=raw,file=$WORK/vars.fd" \
             "${IOMMU_START[@]}" -global virtio-mmio.force-legacy=false -drive "if=none,format=raw,file=$WORK/disk.img,id=disk" \
-            -device "$DISK_DEVICE,drive=disk" >"$WORK/qemu" 2>&1 &
+            -device "$DISK_DEVICE,drive=disk" -device virtio-rng-device >"$WORK/qemu" 2>&1 &
         QEMU_PID=$!
         for _ in $(seq 1 50); do
             SERIAL=$(sed -n 's|.*redirected to \(/dev/pts/[0-9]*\).*|\1|p' "$WORK/qemu")
@@ -125,7 +125,14 @@ check_tier() {
     limits=$(grep -acF 'system: software-only limit: ' "$WORK/out")
     if [ "$CONFINED" = 1 ]; then
         grep -aqF 'system: IOMMU on: the disk ' "$WORK/out" || fail "didn't say its disk is confined"
-        grep -aqF 'no IOMMU confinement' "$WORK/out" && fail 'listed missing IOMMU confinement as a limit'
+        if [ -z "${QEMU:-}" ]; then
+            grep -aqF 'no IOMMU confinement' "$WORK/out" && fail 'listed missing IOMMU confinement as a limit'
+        else
+            # QEMU's random-number device isn't on PCIe, so its IOMMU doesn't cover it. It must be the only one named.
+            grep -aE 'no IOMMU confinement for: +random-number-generator *.?$' "$WORK/out" >/dev/null ||
+                fail "didn't list only the random-number generator as unconfined"
+            want=$((want + 1))
+        fi
     else
         grep -aqF 'no IOMMU confinement' "$WORK/out" || fail "didn't list missing IOMMU confinement as a limit"
         want=$((want + 1))
@@ -140,14 +147,10 @@ check_tier() {
     [ "$limits" = "$want" ] || fail "want $want software-only limits, got $limits"
 }
 
-# check_randomness: the K3's generator passed its health tests, and replaced the seed kept on the disk.
+# check_randomness: the generator passed its health tests, and replaced the seed kept on the disk.
 check_randomness() {
     type_line randomness
-    if [ -z "${QEMU:-}" ]; then
-        expect 'passed their health tests; a seed kept on the disk, replaced at this start; ' 30
-    else
-        expect '  none: this machine has no generator' 30
-    fi
+    expect 'passed their health tests; a seed kept on the disk, replaced at this start; ' 30
 }
 
 PROMPT='allow? [y]es once, [a]lways, [n]o, n[e]ver >'

@@ -9,10 +9,13 @@
 #   - each peer sees the same identity again on the next run, and after a reboot: the root is kept, sealed, on the disk;
 #   - a peer the person declines is never contacted;
 #   - a peer that answers with a forged handshake is refused, and the app learns only that;
-#   - without network devices, the wallet refuses, and nothing else changes;
+#   - without a network card, the wallet refuses, and nothing else changes;
 #   - the generator behind it (RFC-0041): a device that only returns zeros is refused, and said so; one that replays the
 #     same bytes on two new disks still gives two different identities; the seed kept on the disk changes every start; and
 #     a disk with no partition for it still works;
+#   - keys are each machine's own (RFC-0041): one machine's sealed root is refused on another's disk, and works there only
+#     with the first machine's seed; a disk with no place for a seed, or whose seed has changed, gives no keys at all, and
+#     what's on it isn't overwritten;
 #   - a sealed root that's been changed on the disk, or a sector the wallet doesn't recognise, isn't used or overwritten.
 set -u
 cd "$(dirname "$0")/.." || exit 2
@@ -39,6 +42,8 @@ LOG="$WORK/peers.log"
 WALLET_SECTOR=106496
 # The kept seed's (RFC-0041): after the wallet's 1 MiB and the archive's 18.
 SEED_SECTOR=145408
+# The machine seed's (RFC-0041): after the kept seed's 1 MiB.
+KEYSTORE_SECTOR=147456
 
 failures=0
 fail() {
@@ -73,14 +78,14 @@ peers() {
 }
 
 # boot [no-net]: starts the system on $DISK, a new one unless KEEP is set. RNG_FILE replaces what the random-number device
-# reads, and NO_SEED leaves out the kept seed's partition.
+# reads, NO_SEED leaves out the kept seed's partition, and NO_KEYSTORE the machine seed's. no-net keeps the generator.
 boot() {
     if [ -z "${KEEP:-}" ]; then
-        "$MKDISK" --out "$DISK" --package assets/greeter.lpkg ${NO_SEED:+--no-seed} >/dev/null || exit 2
+        "$MKDISK" --out "$DISK" --package assets/greeter.lpkg ${NO_SEED:+--no-seed} ${NO_KEYSTORE:+--no-keystore} >/dev/null || exit 2
     fi
     local devices=(-device virtio-rng-device -netdev user,id=net -device virtio-net-device,netdev=net)
     [ -n "${RNG_FILE:-}" ] && devices=(-object "rng-random,filename=$RNG_FILE,id=source" -device virtio-rng-device,rng=source "${devices[@]:2}")
-    [ "${1:-}" = no-net ] && devices=()
+    [ "${1:-}" = no-net ] && devices=(-device virtio-rng-device)
     rm -f "$WORK/in"
     mkfifo "$WORK/in"
     qemu-system-riscv64 -machine "${MACHINE:-virt}" ${SMP:+-smp "$SMP"} ${CPU:+-cpu "$CPU"} -bios default -nographic -m 256M "${devices[@]}" \
@@ -190,7 +195,7 @@ stop
 peers
 ok
 
-case_ 'without network devices, the wallet refuses and nothing else changes'
+case_ 'without a network card, the wallet refuses and nothing else changes'
 before=$(wc -l <"$LOG")
 boot no-net
 greet y y
@@ -200,8 +205,16 @@ type_line identities && expect '  none presented yet'
 stop
 ok
 
+# sector <n>: that sector of $DISK, in hex.
+sector() {
+    dd if="$DISK" bs=512 skip="$1" count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n'
+}
 seed() {
-    dd if="$DISK" bs=512 skip="$SEED_SECTOR" count=1 2>/dev/null | od -An -v -tx1 | tr -d ' \n'
+    sector "$SEED_SECTOR"
+}
+# move <sector>: copies that sector from $WORK/first.img onto $DISK.
+move() {
+    dd if="$WORK/first.img" of="$DISK" bs=512 skip="$1" seek="$1" count=1 conv=notrunc 2>/dev/null
 }
 
 case_ 'a generator that only returns zeros is refused, and nothing is served'
@@ -249,6 +262,56 @@ greet y y
 expect "$DONE"
 type_line randomness && expect 'no seed: this disk has no place for one'
 stop
+ok
+
+case_ "one machine's sealed root is no use on another, without its seed"
+boot
+greet y y
+expect "$DONE"
+moved=$(key alice.test)
+stop
+cp "$DISK" "$WORK/first.img"
+boot
+greet y y
+expect "$DONE"
+stop
+[ "$(sector "$KEYSTORE_SECTOR")" != "$(DISK=$WORK/first.img sector "$KEYSTORE_SECTOR")" ] || fail 'two machines made the same seed'
+move "$WALLET_SECTOR"
+KEEP=1 boot
+greet y y
+expect "$FAILED"
+stop
+move "$KEYSTORE_SECTOR"
+KEEP=1 boot
+greet y y
+expect "$DONE"
+[ "$(key alice.test)" = "$moved" ] || fail "with its seed, it wasn't the first machine's identity"
+stop
+ok
+
+case_ 'without a machine seed there are no keys, and nothing is overwritten'
+before=$(wc -l <"$LOG")
+NO_KEYSTORE=1 boot
+expect 'lantern: a system service stopped with an error.'
+greet y y
+expect "$FAILED"
+stop
+[ -z "$(sector "$WALLET_SECTOR" | tr -d 0)" ] || fail 'the wallet sealed a root'
+[ "$(wc -l <"$LOG")" = "$before" ] || fail 'a peer saw an identity without a machine seed'
+boot
+greet y y
+expect "$DONE"
+stop
+before=$(wc -l <"$LOG")
+printf 'X' | dd of="$DISK" bs=1 seek=$((KEYSTORE_SECTOR * 512 + 20)) conv=notrunc 2>/dev/null
+changed=$(sector "$KEYSTORE_SECTOR")
+KEEP=1 boot
+expect 'lantern: a system service stopped with an error.'
+greet y y
+expect "$FAILED"
+stop
+[ "$(sector "$KEYSTORE_SECTOR")" = "$changed" ] || fail 'it overwrote a seed it did not recognise'
+[ "$(wc -l <"$LOG")" = "$before" ] || fail 'a peer saw an identity from a changed seed'
 ok
 
 case_ 'a sealed root changed, or unrecognisable, is not used, nor overwritten'

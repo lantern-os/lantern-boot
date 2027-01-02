@@ -24,6 +24,8 @@ pub fn access(layout: Layout, client: u64) -> Option<(Extent, bool)> {
         badge::ARCHIVE => layout.archive.map(|a| (a, true)),
         // RFC-0041: the random-number driver's kept seed, read and write, for that driver alone.
         badge::SEED => layout.seed.map(|s| (s, true)),
+        // RFC-0041: the machine seed, read and write, for the keystore alone.
+        badge::KEYSTORE => layout.keystore.map(|k| (k, true)),
         _ => None,
     }
 }
@@ -54,6 +56,7 @@ mod tests {
         wallet: Some(Extent { first: 24576, sectors: 64 }),
         archive: Some(Extent { first: 24640, sectors: 1152 }),
         seed: Some(Extent { first: 25792, sectors: 16 }),
+        keystore: Some(Extent { first: 25808, sectors: 16 }),
     };
 
     #[test]
@@ -71,7 +74,9 @@ mod tests {
         assert_eq!(access(Layout { archive: None, ..LAYOUT }, badge::ARCHIVE), None);
         assert_eq!(access(LAYOUT, badge::SEED), LAYOUT.seed.map(|s| (s, true)));
         assert_eq!(access(Layout { seed: None, ..LAYOUT }, badge::SEED), None);
-        for other in [0, 9, u64::MAX] {
+        assert_eq!(access(LAYOUT, badge::KEYSTORE), LAYOUT.keystore.map(|k| (k, true)));
+        assert_eq!(access(Layout { keystore: None, ..LAYOUT }, badge::KEYSTORE), None);
+        for other in [0, 10, u64::MAX] {
             assert_eq!(access(LAYOUT, other), None);
         }
     }
