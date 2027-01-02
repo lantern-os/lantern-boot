@@ -18,4 +18,6 @@ lantern-abi = { git = "https://github.com/lantern-os/lantern-abi", branch = "mai
 panic = "abort"
 
 [profile.release]
+# The system image embeds this program: no symbols in it.
+strip = true
 panic = "abort"

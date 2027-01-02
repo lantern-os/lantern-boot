@@ -31,7 +31,8 @@
 //!   the language model, read from the disk's model partition into its heap and checked against the digest it was built
 //!   with, served only to the binder's grants, each call recorded first. One channel per app slot. Its 24 MiB heap fits in
 //!   the image's `-m 256M` beside the apps' memory.
-//! - **`rng-driver`**, **`net-driver`**, **`net`** and **`wallet`**
+//! - **`rng-driver`** (on a K3, **`k3-rng`**, [RFC-0041](../../../lantern-rfcs/rfcs/0041-root-of-trust-on-the-k3.md)),
+//!   **`net-driver`**, **`net`** and **`wallet`**
 //!   ([RFC-0035](../../../lantern-rfcs/rfcs/0035-pairwise-network-identities.md)): randomness, a network card, a UDP stack
 //!   that holds no key, and the wallet, which holds every identity's key and presents each app's pairwise identity to a
 //!   peer over an encrypted session. Without `-device virtio-rng-device` and
@@ -77,6 +78,8 @@ const NVME_ARG0_INTERRUPT: usize = 1;
 const VOLUME_ELF: &[u8] = include_bytes!("../../assets/volume.elf");
 const INFERENCE_SERVICE_ELF: &[u8] = include_bytes!("../../assets/inference-service.elf");
 const RNG_DRIVER_ELF: &[u8] = include_bytes!("../../assets/rng-driver.elf");
+/// RFC-0041: the K3's generator, used in the virtio driver's place on a K3 whose devices are fenced.
+const K3_RNG_ELF: &[u8] = include_bytes!("../../assets/k3-rng.elf");
 const NET_DRIVER_ELF: &[u8] = include_bytes!("../../assets/net-driver.elf");
 const NET_ELF: &[u8] = include_bytes!("../../assets/net.elf");
 const WALLET_ELF: &[u8] = include_bytes!("../../assets/wallet.elf");
@@ -169,6 +172,15 @@ const D_DMA: CPtr = 4;
 const D_SELF_VSPACE: CPtr = 5;
 const D_FAILURE: CPtr = 6;
 const DEVICE_ABSENT: usize = 1;
+/// `rng-driver/src/service.rs`'s: the volume, for the kept seed, and boot's page of timing samples.
+const R_VOLUME: CPtr = 7;
+const R_JITTER_VADDR: usize = 0x9700_0000;
+const R_VOLUME_VADDR: usize = 0x9700_1000;
+/// `lantern_abi::net::random_badge`.
+const RNG_WALLET_BADGE: u64 = 1;
+const RNG_READER_BADGE: u64 = 2;
+/// The K3's random-number block's page, which holds nothing else boot knows of.
+const K3_RNG_PAGE: usize = 0xf070_3000;
 const VIRTIO_NET: u32 = 1;
 const VIRTIO_RNG: u32 = 4;
 /// `net`'s slots and addresses.
@@ -231,9 +243,12 @@ const ARCHIVER_WAKE_BADGE: u64 = 2;
 const ARCHIVER_KEYSTORE_BADGE: u64 = launch::GRANTER_BADGE - 2;
 const ARCHIVER_READER_BADGE: u64 = 1;
 const VOLUME_BADGE_ARCHIVE: u64 = 7;
+const VOLUME_BADGE_SEED: u64 = 8;
 /// The keystore's channel for the archiver, after the wallet's; and the shell's slot for reading the archive.
 const KEYSTORE_ARCHIVER_CHANNEL: usize = APP_SLOTS + 2;
 const SHELL_ARCHIVE_READER_CPTR: CPtr = 14;
+/// RFC-0041: how the random-number driver is, for `randomness`.
+const SHELL_RNG_READER_CPTR: CPtr = 15;
 /// `launch-binder`'s own CNode, with a launcher.
 const BINDER_SELF_CNODE_CPTR: CPtr = 15;
 
@@ -407,7 +422,8 @@ pub unsafe fn run(mem_end: usize) -> ! {
     let inference_granter = mint(state, &mut next_slot, inference_endpoint, Rights::WRITE, launch::GRANTER_BADGE);
     // RFC-0035: randomness, the network card, the network service and the wallet, and the badges each serves.
     let rng_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
-    let rng_for_wallet = mint(state, &mut next_slot, rng_endpoint, Rights::WRITE, 1);
+    let rng_for_wallet = mint(state, &mut next_slot, rng_endpoint, Rights::WRITE, RNG_WALLET_BADGE);
+    let rng_reader = mint(state, &mut next_slot, rng_endpoint, Rights::WRITE, RNG_READER_BADGE);
     let net_driver_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
     let net_driver_for_net = mint(state, &mut next_slot, net_driver_endpoint, Rights::WRITE, 1);
     let net_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
@@ -428,6 +444,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
     // RFC-0038: the archiver's endpoint, with the policy store's badge for waking it and the shell's for reading; its badges
     // on the volume, the policy store and the keystore.
     let volume_archive = mint(state, &mut next_slot, volume_endpoint, Rights::WRITE, VOLUME_BADGE_ARCHIVE);
+    let volume_seed = mint(state, &mut next_slot, volume_endpoint, Rights::WRITE, VOLUME_BADGE_SEED);
     let archiver_endpoint = retype(state, &mut next_slot, ObjectType::Endpoint);
     let archiver_wake = mint(state, &mut next_slot, archiver_endpoint, Rights::WRITE, ARCHIVER_WAKE_BADGE);
     let archiver_reader = mint(state, &mut next_slot, archiver_endpoint, Rights::WRITE, ARCHIVER_READER_BADGE);
@@ -469,6 +486,8 @@ pub unsafe fn run(mem_end: usize) -> ! {
     // The drivers' devices, lines and DMA memory, if the machine has them; `net`'s notification, where the network card's
     // interrupt goes, and its deadline.
     let rng_device = launch::find_virtio(VIRTIO_RNG);
+    // RFC-0041: the K3's own generator, whose page could start its DMA engine, so only behind the fence.
+    let k3_rng = fenced && rng_device.is_none();
     let net_device = launch::find_virtio(VIRTIO_NET);
     let rng_notification = retype(state, &mut next_slot, ObjectType::Notification);
     let rng_notify = mint(state, &mut next_slot, rng_notification, Rights::ALL, 1);
@@ -539,6 +558,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
         (store_console, SHELL_STORE_CONSOLE_CPTR),
         (wallet_reader, SHELL_WALLET_READER_CPTR),
         (archiver_reader, SHELL_ARCHIVE_READER_CPTR),
+        (rng_reader, SHELL_RNG_READER_CPTR),
     ];
     let mut launcher_grants = [(0, 0); 5 + 7 * APP_SLOTS];
     let fixed = [
@@ -561,7 +581,20 @@ pub unsafe fn run(mem_end: usize) -> ! {
     }
     let launcher_grants = &launcher_grants[..fixed.len() + 7 * APP_SLOTS];
     // A driver with no device gets its endpoint and its failure report, and nothing to drive.
-    let rng_grants = [(rng_endpoint, D_ENDPOINT), (system_failed_bit, D_FAILURE), (rng_irq, D_IRQ), (rng_notify, D_NOTIFY), (rng_dma, D_DMA)];
+    let rng_grants = [
+        (rng_endpoint, D_ENDPOINT),
+        (system_failed_bit, D_FAILURE),
+        (volume_seed, R_VOLUME),
+        (rng_irq, D_IRQ),
+        (rng_notify, D_NOTIFY),
+        (rng_dma, D_DMA),
+    ];
+    // The K3's generator has no interrupt and no memory to reach.
+    let rng_grants = match (rng_device, k3_rng) {
+        (Some(_), _) => &rng_grants[..],
+        (None, true) => &rng_grants[..3],
+        (None, false) => &rng_grants[..2],
+    };
     let net_driver_grants =
         [(net_driver_endpoint, D_ENDPOINT), (system_failed_bit, D_FAILURE), (net_irq, D_IRQ), (net_rx_bit, D_NOTIFY), (net_dma, D_DMA)];
     fn driver_grants(grants: &[(CPtr, CPtr); 5], present: bool) -> &[(CPtr, CPtr)] {
@@ -683,9 +716,9 @@ pub unsafe fn run(mem_end: usize) -> ! {
             arena: None,
         },
         ProgramSpec {
-            elf_bytes: RNG_DRIVER_ELF,
-            arg0: if rng_device.is_some() { 0 } else { DEVICE_ABSENT },
-            grants: driver_grants(&rng_grants, rng_device.is_some()),
+            elf_bytes: if k3_rng { K3_RNG_ELF } else { RNG_DRIVER_ELF },
+            arg0: if rng_device.is_some() || k3_rng { 0 } else { DEVICE_ABSENT },
+            grants: rng_grants,
             self_cnode_dest: None,
             heap_megapages: 0,
             arena: Some(ArenaGrant { megapages: 0, self_vspace_dest: D_SELF_VSPACE, frame_dest_base: 0 }),
@@ -818,6 +851,7 @@ pub unsafe fn run(mem_end: usize) -> ! {
         (inference.vspace_cptr, INFERENCE_VOLUME_VADDR, VOLUME_BADGE_MODELS),
         (wallet.vspace_cptr, W_VOLUME_VADDR, VOLUME_BADGE_WALLET),
         (archiver.vspace_cptr, A_VOLUME_VADDR, VOLUME_BADGE_ARCHIVE),
+        (rng_driver.vspace_cptr, R_VOLUME_VADDR, VOLUME_BADGE_SEED),
     ] {
         let at = VOLUME_CLIENT_VADDR + (badge as usize - 1) * CHANNEL_STRIDE;
         share(state, volume.vspace_cptr, at, client, vaddr);
@@ -828,6 +862,13 @@ pub unsafe fn run(mem_end: usize) -> ! {
         if let Some((paddr, _)) = found {
             launch::map_small_device_frame(state, root, paddr, program.vspace_cptr, DRIVER_REGS_VADDR, &mut next_slot);
         }
+    }
+    if k3_rng {
+        start_k3_rng_clock();
+        launch::map_small_device_frame(state, root, K3_RNG_PAGE, rng_driver.vspace_cptr, DRIVER_REGS_VADDR, &mut next_slot);
+    }
+    if rng_device.is_some() || k3_rng {
+        give_jitter(state, root, untyped_cptr, rng_driver.vspace_cptr, &mut next_slot);
     }
     let mut share = |state: &mut _, a, a_vaddr, b, b_vaddr| {
         launch::map_shared_frame(state, root, untyped_cptr, a, a_vaddr, b, b_vaddr, &mut next_slot)
@@ -867,10 +908,50 @@ pub unsafe fn run(mem_end: usize) -> ! {
         state.kernel_page_tables.in_use()
     );
     let unconfined = [("disk", !disk_confined), ("random-number-generator", rng_device.is_some()), ("network-card", net_device.is_some())];
-    state_hardware_tier(&unconfined, fenced);
+    let randomness = match (rng_device, k3_rng) {
+        (Some(_), _) => "the random-number device is the host's: its bytes are mixed with timing jitter and a seed kept on the disk",
+        (None, true) => "the hardware generator's own noise can't be checked: its bytes are mixed with timing jitter and a seed kept on the disk",
+        (None, false) => "no random-number generator: network identities are refused",
+    };
+    state_hardware_tier(&unconfined, fenced, randomness);
     crate::println!("system: starting the shell; from here on, only the shell writes to this console");
     // SAFETY: called once, after every program's capabilities, address space and context were populated above.
     unsafe { lantern_kernel::enter_first_thread(shell.tcb) }
+}
+
+/// RFC-0041 step 2: turns the K3's random-number block's clock on, as SpacemiT's OP-TEE does. The registers are the whole
+/// chip's, so boot writes them, and the driver gets only the block's own page.
+fn start_k3_rng_clock() {
+    const MAIN_CLOCKS: *mut u32 = 0xd405_1024 as *mut u32;
+    const SECURITY_ENGINE: *mut u32 = 0xd428_2868 as *mut u32;
+    // SAFETY: a K3 (`fence_devices` said so), in boot's identity-reachable S-mode; no program is given these registers.
+    unsafe {
+        MAIN_CLOCKS.write_volatile(MAIN_CLOCKS.read_volatile() | 1 << 5);
+        SECURITY_ENGINE.write_volatile(0x1cff_003f);
+        // Read back, so the clock is on before the driver touches the block.
+        let _ = SECURITY_ENGINE.read_volatile();
+    }
+}
+
+/// RFC-0041 step 2: samples timing jitter, and gives the samples to the random-number driver in a page of its own. What
+/// it prints says how varied they were, not what they were.
+fn give_jitter(state: &mut lantern_kernel::state::KernelState, root: TcbId, untyped_cptr: CPtr, vspace: CPtr, next_slot: &mut CPtr) {
+    let mut samples = [0u8; crate::jitter::SAMPLES];
+    let counter = crate::jitter::sample(&mut samples);
+    let mut counts = [0u16; 256];
+    samples.iter().for_each(|&s| counts[s as usize] += 1);
+    crate::println!(
+        "system: timing jitter: {} samples from the {counter}, {} of 256 values, the commonest {} times",
+        samples.len(),
+        counts.iter().filter(|&&c| c != 0).count(),
+        counts.iter().max().unwrap_or(&0)
+    );
+    launch::map_page(state, root, untyped_cptr, &samples, vspace, R_JITTER_VADDR, next_slot);
+    // The driver has the only copy once this is gone.
+    for s in &mut samples {
+        // SAFETY: a byte of a live local array.
+        unsafe { core::ptr::from_mut(s).write_volatile(0) };
+    }
 }
 
 /// Everything the IOMMU reads: written once, by [`confine_disk`].
@@ -956,7 +1037,7 @@ fn confine_disk(disk: Disk, memory: usize) -> bool {
 /// Getting here at all is meeting the first tier. The second can't be met yet on any machine: it needs a trusted entropy
 /// source and a root of trust, and LanternOS drives neither, whatever the device tree lists. When a stream of RFC-0036
 /// closes one, its line here must become a check of the machine.
-fn state_hardware_tier(devices: &[(&str, bool); 3], fenced: bool) {
+fn state_hardware_tier(devices: &[(&str, bool); 3], fenced: bool, randomness: &str) {
     crate::println!("system: hardware tier: runs LanternOS; doesn't meet Phase 4's security requirements (RFC-0036)");
     let unconfined = |i: usize| devices.get(i).filter(|(_, unconfined)| *unconfined).map_or("", |(name, _)| *name);
     if crate::platform::get().iommu.is_none() {
@@ -973,6 +1054,6 @@ fn state_hardware_tier(devices: &[(&str, bool); 3], fenced: bool) {
     if !fenced {
         crate::println!("system: software-only limit: no fence: a device LanternOS doesn't drive can reach all memory");
     }
-    crate::println!("system: software-only limit: no trusted hardware entropy");
+    crate::println!("system: software-only limit: {randomness}");
     crate::println!("system: software-only limit: no hardware root of trust: keys are software-held, logs and disk can be rolled back, boot isn't verified");
 }

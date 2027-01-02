@@ -13,6 +13,9 @@ mod iommu;
 mod iopmp;
 #[path = "../elf.rs"]
 mod elf;
+#[cfg(target_arch = "riscv64")]
+#[path = "../jitter.rs"]
+mod jitter;
 
 #[path = "../fdt.rs"]
 mod fdt;
